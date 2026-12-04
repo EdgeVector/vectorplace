@@ -1,0 +1,43 @@
+name: ci-required
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    name: qualify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Validate manifest JSON
+        run: python3 -m json.tool lastdb-app.json > /dev/null
+      - name: Bundle TypeScript sources
+        run: bun build --target=bun --outdir "${RUNNER_TEMP}/vp-ci-check" app.ts src/store.ts src/server.ts
+      - name: Check frontend ES modules syntax
+        run: bun build --outdir "${RUNNER_TEMP}/vp-ci-web" public/app.js
+      - name: Probe launcher command
+        run: ./bin/vectorplace --version
+
+  ci-required:
+    name: ci-required
+    if: ${{ always() }}
+    needs: [qualify]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require qualify to succeed
+        env:
+          RESULT: ${{ needs.qualify.result }}
+        run: test "$RESULT" = success

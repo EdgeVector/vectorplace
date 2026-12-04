@@ -1,0 +1,4 @@
+node_modules/
+.vectorplace-data/
+.lastdb-dev/
+*.log
