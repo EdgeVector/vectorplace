@@ -105,6 +105,12 @@ def write_receipt(current, source, manifest):
 
 
 def register_app(node, app_id, source, manifest):
+    """Lay out the launcher tree and register the app on this node's owner socket.
+
+    LastDB requires `data` to be exactly `<apps>/<app>/data` (absolute, real
+    directory, outside the home). Homes share one apps tree, so the directory
+    is created once and re-used on later nodes.
+    """
     apps = apps_dir(node)
     current = apps / app_id / "current"
     write_receipt(current, source, manifest)
@@ -113,11 +119,12 @@ def register_app(node, app_id, source, manifest):
     if link.exists() or link.is_symlink():
         link.unlink()
     link.symlink_to(node.programs.directory / "lastdb")
-    data = apps / app_id / "data" / node.home.name
+    # Must end with `<app>/data`; a per-home child fails register with HTTP 400.
+    data = apps / app_id / "data"
     data.mkdir(parents=True, mode=0o700, exist_ok=True)
     (data / "tmp").mkdir(mode=0o700, exist_ok=True)
     access = manifest["access"]
-    reply = node.call("/api/apps/register", {
+    body = {
         "app": app_id,
         "access": {
             "read": access["read"],
@@ -125,9 +132,35 @@ def register_app(node, app_id, source, manifest):
             "extensions": access.get("extensions") or [],
         },
         "data": str(data.resolve()),
-    })
-    require(reply.get("app") == app_id, f"{app_id}_app_register")
+    }
+    reply = owner_post(node, "/api/apps/register", body)
+    require(isinstance(reply, dict) and reply.get("app") == app_id, f"{app_id}_app_register",
+            detail=json.dumps(reply)[:400] if reply is not None else "empty")
     return link, data
+
+
+def owner_post(node, path, body):
+    """POST on the owner socket and keep the response body in failure detail."""
+    from harness import UnixConnection as Connection
+
+    connection = Connection(node.socket, timeout=30)
+    payload = json.dumps(body, separators=(",", ":")).encode()
+    headers = {"X-LastDB-Client": "cloud-backup-ci", "Content-Type": "application/json"}
+    try:
+        connection.request("POST", path, payload, headers)
+        response = connection.getresponse()
+        raw = response.read(65537)
+        text = raw.decode(errors="replace")
+        if response.status != 200:
+            raise OperationError(
+                "socket_http_status",
+                socket_refusal={"operation": path, "status": response.status, "reason": "unrecognized"},
+                command_output=(text[:2000], json.dumps(body)[:400]),
+            )
+        require(len(raw) <= 65536, "socket_json_size")
+        return decode_json(raw)
+    finally:
+        connection.close()
 
 
 def install_people(node, source):
