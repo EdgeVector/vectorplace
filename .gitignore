@@ -2,3 +2,5 @@ node_modules/
 .vectorplace-data/
 .lastdb-dev/
 *.log
+__pycache__/
+*.pyc

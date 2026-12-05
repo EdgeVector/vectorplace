@@ -1,14 +1,29 @@
 name: ci-required
 
+# Gate of record for EdgeVector/vectorplace.
+# `qualify` covers syntax and the launcher. `org-share` is the end-to-end proof
+# that a VectorPlace canvas shared through a LastDB Org on ExeMem DEV actually
+# syncs (Tom, 2026-12-04). Modeled on EdgeVector/people DEV sharing Org
+# (people#66): released LastDB on macOS arm64, People >=1.0.17, VectorPlace from
+# this checkout, publisher `backup connect --dev`, unpaid writer + reader.
+# The final job `ci-required` is the protected status name. Keep it verbatim.
+
 on:
   pull_request:
     branches: [main]
   push:
     branches: [main]
+  # Hourly, like people's DEV sharing minute-41 poll. Cheap: one macOS job.
+  schedule:
+    - cron: '41 * * * *'
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('vectorplace-ci-pr-{0}', github.event.pull_request.number) || format('vectorplace-ci-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   qualify:
@@ -30,14 +45,163 @@ jobs:
         run: bun build --outdir "${RUNNER_TEMP}/vp-ci-web" public/app.js
       - name: Probe launcher command
         run: ./bin/vectorplace --version
+      - name: Org-share recipe syntax
+        run: python3 -m py_compile ci/vectorplace_org_share.py
+
+  org-share:
+    name: Org sharing on ExeMem DEV
+    runs-on: macos-15
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Require Apple Silicon
+        run: |
+          set -euo pipefail
+          test "$(uname -s)" = Darwin
+          test "$(uname -m)" = arm64
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.3.10"
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - name: Install VectorPlace dependencies
+        run: bun install --frozen-lockfile
+      - name: Select the newest LastDB aarch64 release
+        id: lastdb
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Current releases ship only aarch64-apple-darwin. Never cargo-build.
+          tag="$(gh api 'repos/EdgeVector/lastdb/releases?per_page=30' \
+            --jq '[.[] | select(.draft == false and (.tag_name | test("^nightly-[0-9]{8}-[0-9a-f]{9}$")))
+                  | select(any(.assets[]; .name == "lastdb-aarch64-apple-darwin.tar.gz"))]
+                  | sort_by(.published_at) | last | .tag_name // empty')"
+          if [ -z "$tag" ]; then
+            echo "No published LastDB nightly with lastdb-aarch64-apple-darwin.tar.gz was found" >&2
+            exit 1
+          fi
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+          printf 'Selected LastDB nightly `%s`\n' "$tag" >> "$GITHUB_STEP_SUMMARY"
+      - name: Download and verify LastDB
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LASTDB_RELEASE: ${{ steps.lastdb.outputs.tag }}
+          TARGET: aarch64-apple-darwin
+        run: |
+          set -euo pipefail
+          tag="$LASTDB_RELEASE"
+          [[ "$tag" =~ ^nightly-[0-9]{8}-[0-9a-f]{9}$ ]]
+          release="$RUNNER_TEMP/lastdb-release"
+          mkdir -m 700 "$release"
+          gh release download "$tag" -R EdgeVector/lastdb -D "$release" \
+            -p "lastdb-$TARGET.tar.gz" -p "lastdb-$TARGET.manifest.json" -p SHA256SUMS.txt -p nightly.json
+          cd "$release"
+          grep -E "  (lastdb-$TARGET\.(tar\.gz|manifest\.json)|nightly\.json)\$" SHA256SUMS.txt > selected.sha256
+          test "$(wc -l < selected.sha256 | tr -d ' ')" -eq 3
+          shasum -a 256 --check --strict selected.sha256
+          manifest="lastdb-$TARGET.manifest.json"
+          bundle="$(shasum -a 256 "lastdb-$TARGET.tar.gz" | awk '{print $1}')"
+          test "$(jq -r .artifact.sha256 "$manifest")" = "$bundle"
+          test "$(jq -r .target "$manifest")" = "$TARGET"
+          source="$(jq -r .source_git_oid "$manifest")"
+          version="$(jq -r .version "$manifest")"
+          [[ "$source" =~ ^[0-9a-f]{40}$ ]]
+          test "${tag##*-}" = "${source:0:9}"
+          bin="$RUNNER_TEMP/lastdb-bin"
+          mkdir -m 700 "$bin"
+          tar -xzf "lastdb-$TARGET.tar.gz" -C "$bin" lastdb lastdbd
+          chmod 755 "$bin/lastdb" "$bin/lastdbd"
+          for name in lastdb lastdbd; do
+            expected="$(jq -r --arg name "$name" '.binaries[] | select(.name == $name) | .sha256' "$manifest")"
+            test "$(shasum -a 256 "$bin/$name" | awk '{print $1}')" = "$expected"
+            got="$("$bin/$name" --version)"
+            test "$got" = "$name $version"
+          done
+          {
+            printf 'LASTDB_BIN=%s\n' "$bin"
+            printf 'LASTDB_VERSION=%s\n' "$version"
+            printf 'LASTDB_SOURCE_COMMIT=%s\n' "$source"
+          } >> "$GITHUB_ENV"
+          {
+            printf 'LastDB nightly: `%s` (`%s`)\n\n' "$tag" "$version"
+            printf 'LastDB source: `%s`\n\n' "$source"
+            printf 'VectorPlace source: `%s`\n' "$GITHUB_SHA"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Check out LastDB source for the DEV endpoint profile
+        env:
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          # environments.json only — never cargo-build LastDB.
+          source="$RUNNER_TEMP/lastdb-source"
+          env -u GH_TOKEN -u GITHUB_TOKEN git clone --no-checkout --filter=blob:none \
+            https://github.com/EdgeVector/lastdb.git "$source"
+          git -C "$source" checkout --detach "$LASTDB_SOURCE_COMMIT"
+          test "$(git -C "$source" rev-parse HEAD)" = "$LASTDB_SOURCE_COMMIT"
+          test -f "$source/lastdb_node/environments.json"
+          printf 'LASTDB_SOURCE=%s\n' "$source" >> "$GITHUB_ENV"
+      - name: Resolve ExeMem DEV relay
+        run: |
+          set -euo pipefail
+          url="$(jq -r '.environments.dev.exemem_api' "$LASTDB_SOURCE/lastdb_node/environments.json")"
+          prod="$(jq -r '.environments.prod.exemem_api' "$LASTDB_SOURCE/lastdb_node/environments.json")"
+          [[ "$url" =~ ^https://[a-z0-9]+\.execute-api\.[a-z0-9-]+\.amazonaws\.com$ ]]
+          test "$url" != "$prod"
+          {
+            printf 'RELAY_URL=%s\n' "$url"
+            printf 'LASTDB_RELAY_URL=%s\n' "$url"
+          } >> "$GITHUB_ENV"
+          printf 'ExeMem DEV relay origin: `%s`\n' "$url" >> "$GITHUB_STEP_SUMMARY"
+      - name: Check out People 1.0.18 (release with --org/grant/invite)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: EdgeVector/people
+          # People 1.0.18 on main (ffa2db051). Must stay >=1.0.17 for --org.
+          ref: ffa2db051284645aa45665a8fc6be8a40ef142b7
+          path: people-source
+          persist-credentials: false
+      - name: Verify People release version
+        run: |
+          set -euo pipefail
+          version="$(python3 -c 'import json; print(json.load(open("people-source/lastdb-app.json"))["version"])')"
+          python3 - <<'PY' "$version"
+          import sys
+          parts = tuple(int(p) for p in sys.argv[1].split(".")[:3])
+          if parts < (1, 0, 17):
+              raise SystemExit(f"People {sys.argv[1]} is below required 1.0.17")
+          print(f"People release {sys.argv[1]} OK")
+          PY
+          test -x people-source/src/people
+          printf 'PEOPLE_SOURCE=%s/people-source\n' "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          printf 'People release: `%s` @ `ffa2db051284645aa45665a8fc6be8a40ef142b7`\n' "$version" >> "$GITHUB_STEP_SUMMARY"
+      - name: Run VectorPlace Org sharing on ExeMem DEV
+        env:
+          PYTHONPATH: ${{ github.workspace }}/people-source/ci:${{ github.workspace }}/people-source/ci/lib
+          PYTHONPYCACHEPREFIX: ${{ runner.temp }}/pycache
+        run: |
+          set -euo pipefail
+          # No secret skip: missing DEV endpoint / binaries / People source already failed above.
+          # backup connect --dev is self-serve; this job needs no repo secrets.
+          python3 ci/vectorplace_org_share.py --bin-dir "$LASTDB_BIN" --version "$LASTDB_VERSION"
 
   ci-required:
     name: ci-required
     if: ${{ always() }}
-    needs: [qualify]
+    needs: [qualify, org-share]
     runs-on: ubuntu-24.04
     steps:
-      - name: Require qualify to succeed
+      - name: Require every needed job to succeed
         env:
-          RESULT: ${{ needs.qualify.result }}
-        run: test "$RESULT" = success
+          QUALIFY: ${{ needs.qualify.result }}
+          ORG_SHARE: ${{ needs.org-share.result }}
+        run: |
+          set -euo pipefail
+          echo "qualify=$QUALIFY org-share=$ORG_SHARE"
+          test "$QUALIFY" = success
+          test "$ORG_SHARE" = success
