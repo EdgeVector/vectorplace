@@ -88,13 +88,18 @@ def write_receipt(current, source, manifest):
                                       text=True, timeout=20).strip()
     except (subprocess.SubprocessError, OSError):
         pass
+    # ManagedSchemaSetFile is `"*"` or a name→definition-id map — never a bare
+    # name list. People's CI receipt uses `"*"`; place_schemas then posts every
+    # manifest schema onto the Org database during `app prepare`.
+    extensions = list(manifest.get("access", {}).get("extensions") or [])
     listing = {
         "app_id": manifest["app_id"], "channel": "next", "app_version": manifest["version"],
         "source": manifest.get("source") or f"https://github.com/EdgeVector/{manifest['app_id']}.git",
         "sha": sha, "api_version": 1, "lastdb_build": "ci",
         "publisher_account": "0" * 32, "publisher_key": "ci", "publisher_sig": "ci",
         "status": "listed", "published_at": "2026-12-05T00:00:00Z",
-        "access": manifest["access"], "dependencies": manifest.get("dependencies") or {},
+        "access": {"read": "*", "write": "*", "extensions": extensions},
+        "dependencies": manifest.get("dependencies") or {},
     }
     receipt = {
         "app_id": manifest["app_id"], "sha": sha, "version": manifest["version"], "channel": "next",
