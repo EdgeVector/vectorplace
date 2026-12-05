@@ -203,11 +203,14 @@ def people(node, *arguments, stdin=None):
 
 
 def vectorplace(node, *arguments, timeout=180, allow_failure=False):
-    """Run VectorPlace through the LastDB launcher against this home."""
-    apps = apps_dir(node)
-    link = apps / "bin" / APP
-    lastdb = str(node.programs.directory / "lastdb")
-    command = [str(link), "--data-dir", str(node.home), "--lastdb", lastdb, *arguments]
+    """Run VectorPlace through the restricted apps/bin launcher.
+
+    Invoking `apps/bin/vectorplace` (a lastdb symlink) makes LastDB resolve the
+    home from LASTDB_HOME and exec the app. Do not pass `--data-dir` / `--lastdb`
+    on that argv: they are forwarded into app.ts and become "Unknown command".
+    """
+    link = apps_dir(node) / "bin" / APP
+    command = [str(link), *arguments]
     try:
         result = subprocess.run(command, capture_output=True, env=launcher_env(node), timeout=timeout)
     except subprocess.TimeoutExpired as error:
@@ -377,11 +380,8 @@ def writer_edit(writer, database):
 
 
 def reader_refused(reader, database):
-    command_apps = apps_dir(reader)
-    link = command_apps / "bin" / APP
-    lastdb = str(reader.programs.directory / "lastdb")
-    command = [str(link), "--data-dir", str(reader.home), "--lastdb", lastdb,
-               "sticky", "--title", "Reader sticky", "--text", "should be refused",
+    link = apps_dir(reader) / "bin" / APP
+    command = [str(link), "sticky", "--title", "Reader sticky", "--text", "should be refused",
                "--db", database, "--json"]
     result = subprocess.run(command, capture_output=True, env=launcher_env(reader), timeout=120)
     stdout = result.stdout.decode(errors="replace")
