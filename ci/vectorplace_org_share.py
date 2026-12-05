@@ -76,7 +76,7 @@ def apps_dir(node):
 
 
 def write_receipt(current, source, manifest):
-    current.mkdir(parents=True, mode=0o700)
+    current.mkdir(parents=True, mode=0o700, exist_ok=True)
     link = current / "source"
     if link.exists() or link.is_symlink():
         link.unlink()
@@ -109,12 +109,12 @@ def register_app(node, app_id, source, manifest):
     current = apps / app_id / "current"
     write_receipt(current, source, manifest)
     link = apps / "bin" / app_id
-    link.parent.mkdir(parents=True, mode=0o700)
+    link.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     if link.exists() or link.is_symlink():
         link.unlink()
     link.symlink_to(node.programs.directory / "lastdb")
     data = apps / app_id / "data" / node.home.name
-    data.mkdir(parents=True, mode=0o700)
+    data.mkdir(parents=True, mode=0o700, exist_ok=True)
     (data / "tmp").mkdir(mode=0o700, exist_ok=True)
     access = manifest["access"]
     reply = node.call("/api/apps/register", {
