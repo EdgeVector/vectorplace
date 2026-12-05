@@ -378,7 +378,9 @@ export class VectorPlaceStore {
     return 'unknown';
   }
 
-  async refreshDatabaseMeta(): Promise<void> {
+  async refreshDatabaseMeta(): Promise<boolean> {
+    const previousRole = this.role;
+    const previousMay = JSON.stringify(this.may);
     try {
       const reply = await this.db.databases({ action: 'list' });
       this.userHash = reply.user_hash ?? '';
@@ -402,8 +404,10 @@ export class VectorPlaceStore {
         this.may = matched.may ?? defaultMay();
         this.role = this.roleFromDatabaseItem(matched);
       }
+      return this.role !== previousRole || JSON.stringify(this.may) !== previousMay;
     } catch (err) {
       this.lastError = err instanceof Error ? err.message : String(err);
+      return false;
     }
   }
 
@@ -1582,6 +1586,9 @@ export class VectorPlaceStore {
     const epoch = this.switchEpoch;
     const startMs = Date.now();
     try {
+      const permissionsChanged = await this.refreshDatabaseMeta();
+      if (epoch !== this.switchEpoch) return { upserted: [], deleted: [], reset: false };
+
       if (this.connectionState === 'waiting_schema') {
         const ok = await this.ensureSchemaIfOwner();
         if (epoch !== this.switchEpoch) return { upserted: [], deleted: [], reset: false };
@@ -1665,7 +1672,7 @@ export class VectorPlaceStore {
         return { upserted: [], deleted: [], reset: false };
       }
 
-      if (wasNotReady || upserted.length > 0 || deletedList.length > 0) {
+      if (permissionsChanged || wasNotReady || upserted.length > 0 || deletedList.length > 0) {
         this.emit({ type: 'status', info: this.getInfo() });
       }
 
