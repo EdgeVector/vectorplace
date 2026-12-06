@@ -3,111 +3,580 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>VectorPlace — Multiplayer Vector Canvas on LastDB</title>
+  <title>VectorPlace — Collaborative Engineering Whiteboard on LastDB</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body class="theme-dark">
-  <!-- Infinite SVG World Viewport -->
-  <div id="viewport" class="viewport">
-    <svg id="canvas-svg" class="canvas-svg" xmlns="http://www.w3.org/2000/svg">
-      <defs>
-        <pattern id="dot-grid" width="32" height="32" patternUnits="userSpaceOnUse">
-          <circle cx="1" cy="1" r="1.15" class="grid-dot" />
-        </pattern>
-        <marker id="vp-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-          <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="context-stroke" />
-        </marker>
-        <filter id="glow-soft" x="-25%" y="-25%" width="150%" height="150%">
-          <feGaussianBlur stdDeviation="3" result="blur" />
-          <feMerge>
-            <feMergeNode in="blur" />
-            <feMergeNode in="SourceGraphic" />
-          </feMerge>
-        </filter>
-      </defs>
-      <rect id="grid-bg" x="-100000" y="-100000" width="200000" height="200000" fill="url(#dot-grid)" />
-      <g id="world-layer">
-        <g id="tile-grid-layer"></g>
-        <g id="frames-layer"></g>
-        <g id="elements-layer"></g>
-        <g id="pending-layer"></g>
-        <g id="effects-layer"></g>
-        <g id="draft-layer"></g>
-        <g id="selection-layer"></g>
-      </g>
-    </svg>
+  <!-- Unified Prism Workspace Header (48px) -->
+  <header id="workspace-header" class="workspace-header">
+    <!-- Left Cluster: Brand, Canvas Switcher, Role Pill, Rail Toggle -->
+    <div class="header-left">
+      <button id="brand-btn" class="brand-btn" type="button" title="VectorPlace — Fit all canvas content (0)">
+        <span class="brand-mark mono">VP</span>
+      </button>
+
+      <button id="btn-canvas-switcher" class="canvas-switcher-btn" type="button" title="Switch, create, or join LastDB canvases">
+        <span id="canvas-name-label" class="canvas-name-label">dev-org</span>
+        <svg class="chevron" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <path d="M4 6l4 4 4-4" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </button>
+
+      <button id="node-pill-btn" class="role-pill-btn" type="button" title="Inspect local LastDB node, role &amp; cryptographic authors">
+        <span id="role-dot" class="role-dot"></span>
+        <span id="role-text">Connecting…</span>
+      </button>
+
+      <button id="btn-toggle-rail" class="header-icon-btn active" type="button" title="Toggle Outline &amp; Blueprint rail ([)" aria-pressed="true">
+        <svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+          <rect x="2" y="3" width="14" height="12" rx="2.5" />
+          <line x1="6.5" y1="3" x2="6.5" y2="15" />
+        </svg>
+      </button>
+    </div>
+
+    <!-- Center Cluster: 4-Lens Switcher -->
+    <nav id="lens-switcher" class="lens-switcher" role="tablist" aria-label="Canvas lenses">
+      <button type="button" class="lens-btn active" data-lens="arch" role="tab" aria-selected="true">Architecture</button>
+      <button type="button" class="lens-btn" data-lens="status" role="tab" aria-selected="false">Live Status</button>
+      <button type="button" class="lens-btn" data-lens="reviews" role="tab" aria-selected="false">
+        <span>Reviews</span>
+        <span id="reviews-badge-count" class="lens-badge hidden">0</span>
+      </button>
+      <button type="button" class="lens-btn" data-lens="tiles" role="tab" aria-selected="false">Tiles</button>
+    </nav>
+
+    <!-- Right Cluster: Diff Digest, Authors, Sync Pill, ⌘K, Theme, Present, Share -->
+    <div class="header-right">
+      <button id="btn-diff-digest" class="diff-digest-btn hidden" type="button" title="View updates received since you were last active">
+        <span aria-hidden="true">✦</span>
+        <span id="diff-digest-count">0</span>
+        <span class="diff-digest-word">updates</span>
+        <span id="diff-halo-tag" class="diff-halo-tag mono">HALO</span>
+      </button>
+
+      <button id="authors-btn" class="authors-pill" type="button" title="View all cryptographic authors on this canvas">
+        <span id="author-dots" class="author-dots"></span>
+        <span id="author-count" class="mono">0</span>
+      </button>
+
+      <button id="sync-btn" class="sync-pill" type="button" title="Local LastDB replica synced via /v1/x/changes · Click to sync now">
+        <span id="sync-dot" class="sync-dot"></span>
+        <span id="count-label" class="mono">0 · Local</span>
+      </button>
+
+      <button id="btn-palette" class="header-kbd-btn" type="button" title="Instant local search &amp; commands (⌘K)">
+        <span class="mono">⌘K</span>
+      </button>
+
+      <button id="btn-theme" class="header-icon-btn" type="button" title="Toggle Warm Graphite / Warm Paper surface">
+        <svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+          <circle cx="9" cy="9" r="6" />
+          <path d="M9 3a6 6 0 0 1 0 12V3z" fill="currentColor" stroke="none" />
+        </svg>
+      </button>
+
+      <button id="btn-present" class="header-btn" type="button" title="Enter Frame Presentation mode">
+        <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+          <rect x="2" y="2.5" width="12" height="8.5" rx="1.5" />
+          <path d="M6.5 5.2v3.1L9.5 6.75 6.5 5.2z" fill="currentColor" stroke="none" />
+          <line x1="8" y1="11" x2="8" y2="14" />
+          <line x1="5.5" y1="14" x2="10.5" y2="14" />
+        </svg>
+        <span>Present</span>
+      </button>
+
+      <button id="btn-share" class="btn btn-primary btn-header-share" type="button" title="Share canvas link &amp; manage LastDB grants">Share</button>
+    </div>
+  </header>
+
+  <!-- Workspace Body: Collapsible Left Rail + Infinite Canvas Stage + Collapsible Right Drawers -->
+  <div id="workspace-main" class="workspace-main">
+    <!-- Collapsible Left Rail (256px): Outline + Living Blueprint -->
+    <aside id="left-rail" class="left-rail" aria-label="Canvas Outline and Blueprint">
+      <div class="rail-tabs" role="tablist" aria-label="Left rail mode">
+        <button type="button" class="rail-tab active" data-rail-tab="outline" role="tab" aria-selected="true">Outline</button>
+        <button type="button" class="rail-tab" data-rail-tab="blueprint" role="tab" aria-selected="false">Blueprint</button>
+      </div>
+
+      <!-- Pane 1: Outline (Frames & Sections) -->
+      <div id="rail-outline" class="rail-pane">
+        <div class="rail-pane-header">
+          <span class="rail-section-label">Frames &amp; Sections</span>
+          <button id="btn-rail-new-frame" type="button" class="mini-btn" title="Create a Named Frame (F)">+ Frame</button>
+        </div>
+
+        <div id="outline-frames-list" class="outline-frames-list">
+          <div class="rail-empty-hint">No named frames yet. Press <kbd>F</kbd> or click <strong>+ Frame</strong> to structure this canvas.</div>
+        </div>
+
+        <div id="rail-replica-stats" class="rail-footer">
+          <div class="rail-stat-row">
+            <span>Elements</span>
+            <span id="rail-stat-elements" class="mono">0</span>
+          </div>
+          <div class="rail-stat-row">
+            <span>Tiles</span>
+            <span id="rail-stat-tiles" class="mono">0</span>
+          </div>
+          <div class="rail-stat-row">
+            <span>Storage</span>
+            <span class="mono rail-stat-accent">Zero central DB</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Pane 2: Living Blueprint (Mermaid DSL + Recent Activity & Agents) -->
+      <div id="rail-blueprint" class="rail-pane hidden">
+        <div class="rail-pane-header">
+          <span class="rail-section-label">Blueprint</span>
+          <div class="rail-header-actions">
+            <button id="btn-bp-from-canvas" type="button" class="mini-btn" title="Sync cards and bound arrows from canvas into Mermaid">Sync</button>
+            <button id="btn-bp-apply" type="button" class="btn btn-primary btn-xs" title="Apply Mermaid blueprint to canvas">Apply</button>
+          </div>
+        </div>
+
+        <div class="bp-editor-wrap">
+          <textarea
+            id="bp-mermaid-input"
+            class="bp-mermaid-input mono"
+            rows="9"
+            spellcheck="false"
+            placeholder="flowchart LR&#10;  writer[Writer Node] -->|write| relay[ExeMem Relay]&#10;  relay -->|publish| owner[Owner Node]"
+          ></textarea>
+          <div id="bp-status-line" class="bp-status-line mono muted-hint">Bidirectional Mermaid sync · Local LastDB</div>
+        </div>
+
+        <div class="rail-activity-section">
+          <div class="rail-pane-header">
+            <span class="rail-section-label">Recent Activity &amp; Agents</span>
+            <span id="bp-activity-count" class="mono muted-hint">0</span>
+          </div>
+          <div id="bp-activity-list" class="bp-activity-list">
+            <div class="rail-empty-hint">Recent creates, edits, and CLI agent updates appear here.</div>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Infinite SVG Viewport Stage -->
+    <main id="viewport" class="viewport">
+      <svg id="canvas-svg" class="canvas-svg" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <pattern id="dot-grid" width="22" height="22" patternUnits="userSpaceOnUse">
+            <circle cx="1" cy="1" r="1.05" class="grid-dot" />
+          </pattern>
+          <marker id="vp-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="context-stroke" />
+          </marker>
+          <marker id="vp-arrow-open" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 9 5 L 1 8.5" fill="none" stroke="context-stroke" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+          </marker>
+          <filter id="glow-soft" x="-25%" y="-25%" width="150%" height="150%">
+            <feGaussianBlur stdDeviation="2.2" result="blur" />
+            <feMerge>
+              <feMergeNode in="blur" />
+              <feMergeNode in="SourceGraphic" />
+            </feMerge>
+          </filter>
+        </defs>
+        <rect id="grid-bg" x="-100000" y="-100000" width="200000" height="200000" fill="url(#dot-grid)" />
+        <g id="world-layer">
+          <g id="tile-grid-layer"></g>
+          <g id="frames-layer"></g>
+          <g id="connectors-layer"></g>
+          <g id="elements-layer"></g>
+          <g id="pins-layer"></g>
+          <g id="pending-layer"></g>
+          <g id="effects-layer"></g>
+          <g id="guides-layer"></g>
+          <g id="draft-layer"></g>
+          <g id="selection-layer"></g>
+        </g>
+      </svg>
+
+      <!-- Direct Inline Canvas Editor Overlay Layer (viewport-relative coordinates) -->
+      <div id="inline-editor-layer" class="inline-editor-layer">
+        <!-- Direct Inline Sticky Note Editor -->
+        <div id="inline-sticky-editor" class="inline-editor-card inline-sticky-editor hidden">
+          <input id="inline-sticky-title" type="text" maxlength="80" class="inline-input-title" placeholder="Sticky title (optional)…" />
+          <textarea id="inline-sticky-body" rows="3" maxlength="500" class="inline-textarea" placeholder="Write note directly on canvas… (⌘↵ save)"></textarea>
+          <div class="inline-editor-bar">
+            <div id="inline-sticky-colors" class="chip-swatches"></div>
+            <div class="popover-btn-group">
+              <button id="inline-sticky-cancel" type="button" class="mini-btn">Cancel</button>
+              <button id="inline-sticky-save" type="button" class="btn btn-primary btn-xs">Place</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Direct Inline Service Card Editor -->
+        <div id="inline-card-editor" class="inline-editor-card inline-card-editor hidden">
+          <div class="inline-card-top-row">
+            <div id="inline-card-statuses" class="inline-status-row"></div>
+            <div id="inline-card-colors" class="chip-swatches"></div>
+          </div>
+          <input id="inline-card-title" type="text" maxlength="80" class="inline-input-title" placeholder="Service or component name…" />
+          <input id="inline-card-subtitle" type="text" maxlength="100" class="inline-input-sub mono" placeholder="Runtime, port, or role (optional)…" />
+          <input id="inline-card-metric" type="text" maxlength="64" class="inline-input-sub mono" placeholder="Live metric e.g. p99 48ms · 98.3% warm (optional)…" />
+          <div class="inline-editor-bar">
+            <span class="muted-hint">↵ save · Esc cancel</span>
+            <div class="popover-btn-group">
+              <button id="inline-card-cancel" type="button" class="mini-btn">Cancel</button>
+              <button id="inline-card-save" type="button" class="btn btn-primary btn-xs">Place</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Direct Inline Frame Title Editor -->
+        <div id="inline-frame-editor" class="inline-editor-card inline-frame-editor hidden">
+          <div class="inline-frame-head">
+            <span class="rail-section-label">Named Frame</span>
+            <span id="inline-frame-dim" class="mono muted-hint">640×400</span>
+          </div>
+          <input id="inline-frame-title" type="text" maxlength="80" class="inline-input-title" placeholder="Zone or section title…" />
+          <div class="inline-editor-bar">
+            <div id="inline-frame-colors" class="chip-swatches"></div>
+            <div class="popover-btn-group">
+              <button id="inline-frame-cancel" type="button" class="mini-btn">Cancel</button>
+              <button id="inline-frame-save" type="button" class="btn btn-primary btn-xs">Create</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Direct Inline Review Pin Editor -->
+        <div id="inline-pin-editor" class="inline-editor-card inline-pin-editor hidden">
+          <div class="inline-frame-head">
+            <span class="inline-pin-title-wrap">
+              <span id="inline-pin-badge" class="pin-num-badge">#1</span>
+              <span id="inline-pin-target" class="mono muted-hint">Spatial Review Pin</span>
+            </span>
+          </div>
+          <textarea id="inline-pin-body" rows="3" maxlength="500" class="inline-textarea" placeholder="Drop a review question or RFC comment… (⌘↵ post)"></textarea>
+          <div class="inline-editor-bar">
+            <span class="muted-hint">Signed by your LastDB key</span>
+            <div class="popover-btn-group">
+              <button id="inline-pin-cancel" type="button" class="mini-btn">Cancel</button>
+              <button id="inline-pin-save" type="button" class="btn btn-violet btn-xs">Post Pin</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Direct Inline Text Label Input -->
+        <div id="text-popover" class="text-popover hidden">
+          <input id="text-input" type="text" maxlength="120" placeholder="Type label and press Enter…" />
+          <label class="mono-check"><input type="checkbox" id="text-mono" checked /> mono</label>
+          <button id="text-commit" type="button" class="btn btn-primary btn-xs">Place</button>
+        </div>
+      </div>
+
+      <!-- Floating Contextual Selection Bar (hovers above selected element(s)) -->
+      <div id="selection-bar" class="selection-bar hidden" role="toolbar" aria-label="Selection actions">
+        <div id="sel-colors" class="sel-colors"></div>
+
+        <div id="sel-card-controls" class="sel-group hidden">
+          <span class="bar-sep"></span>
+          <button id="sel-status-btn" type="button" class="sel-btn sel-status-btn" title="Cycle service health status">
+            <span id="sel-status-dot" class="status-pill-dot"></span>
+            <span id="sel-status-label">Healthy</span>
+          </button>
+          <button id="sel-metric-btn" type="button" class="sel-btn mono" title="Add or edit live metric strip">+ Metric</button>
+        </div>
+
+        <span class="bar-sep"></span>
+        <button id="sel-connect-btn" type="button" class="sel-btn" title="Draw a bound orthogonal connector from this element">Connect ↗</button>
+        <button id="sel-pin-btn" type="button" class="sel-btn" title="Attach a Spatial Review Pin (M)">Pin</button>
+
+        <div class="sel-react-wrap">
+          <button id="sel-react-btn" type="button" class="sel-btn" title="Add micro-reaction stamp" aria-haspopup="menu">☺+</button>
+          <div id="react-popover" class="react-popover hidden" role="menu" aria-label="Micro reactions">
+            <button type="button" class="react-opt" data-reaction="🚀" title="Ship it">🚀</button>
+            <button type="button" class="react-opt" data-reaction="✓" title="Approved">✓</button>
+            <button type="button" class="react-opt" data-reaction="🛡" title="Verified / Protected">🛡</button>
+            <button type="button" class="react-opt" data-reaction="❓" title="Needs question">❓</button>
+            <button type="button" class="react-opt" data-reaction="🔥" title="Hot / Urgent">🔥</button>
+          </div>
+        </div>
+
+        <span class="bar-sep"></span>
+        <button id="sel-edit-btn" type="button" class="sel-btn" title="Edit block (Double-click)">Edit</button>
+        <button id="sel-dup-btn" type="button" class="sel-btn" title="Duplicate (⌘D)">Dup</button>
+        <button id="sel-svg-btn" type="button" class="sel-btn" title="Copy selection as standalone SVG">SVG</button>
+        <button id="sel-del-btn" type="button" class="sel-btn sel-btn-danger" title="Delete selected (Del)">Del</button>
+
+        <span class="bar-sep"></span>
+        <button id="sel-inspect-btn" type="button" class="sel-btn mono" title="Inspect raw LastDB record metadata ({ })">{ }</button>
+      </div>
+
+      <!-- Schema / Read-only / Layer 2 Notice -->
+      <div id="status-banner" class="status-banner hidden"></div>
+
+      <!-- First-Run Empty-Canvas Welcome Card (Prism Style) -->
+      <div id="empty-welcome" class="empty-welcome hidden">
+        <div class="empty-welcome-badge">Zero Central DB · Local LastDB Replica</div>
+        <h2>Start Your Engineering Canvas</h2>
+        <p>Drop Service Cards with bound connectors, annotate RFCs with signed Review Pins, or sync a live Mermaid blueprint. Everything persists locally in LastDB.</p>
+        <div class="empty-welcome-actions">
+          <button id="welcome-mermaid" type="button" class="btn btn-primary">Import Mermaid Blueprint</button>
+          <button id="welcome-card" type="button" class="btn btn-secondary">Place Service Card (B)</button>
+          <button id="welcome-sticky" type="button" class="btn btn-secondary">Drop Sticky Note (N)</button>
+          <button id="welcome-canvases" type="button" class="btn btn-secondary">Canvases &amp; Sharing</button>
+        </div>
+      </div>
+
+      <!-- Contextual Draw Options Strip (floats cleanly above #tool-dock when draw tools active) -->
+      <div id="style-bar" class="style-bar hidden">
+        <div id="active-stamp-chip" class="active-stamp-chip hidden">
+          <button id="btn-change-stamp" type="button" class="mini-btn active" title="Open stamp library">★ <span id="active-stamp-name">Stamp</span> ▾</button>
+          <div class="bar-sep"></div>
+        </div>
+        <div id="color-swatches" class="swatches"></div>
+        <div id="stroke-controls" class="stroke-controls">
+          <div class="bar-sep"></div>
+          <div class="seg-group" title="Stroke width">
+            <button type="button" class="mini-btn" data-sw="2">S</button>
+            <button type="button" class="mini-btn active" data-sw="4">M</button>
+            <button type="button" class="mini-btn" data-sw="7">L</button>
+          </div>
+          <button id="btn-fill" type="button" class="mini-btn" title="Toggle translucent shape fill">Fill</button>
+          <button id="btn-dashed" type="button" class="mini-btn" title="Toggle dashed line or connector">Dashed</button>
+          <div class="bar-sep"></div>
+          <label class="mode-toggle" title="Bundle multiple strokes into one coarse-grained LastDB record">
+            <input type="checkbox" id="chk-batch" />
+            <span>Batch</span>
+          </label>
+        </div>
+        <div id="draft-controls" class="draft-controls hidden">
+          <div class="bar-sep"></div>
+          <input id="draft-title" type="text" maxlength="80" placeholder="Caption…" class="draft-input" />
+          <span id="draft-bytes" class="mono draft-bytes">0 B</span>
+          <button id="btn-undo-draft" type="button" class="mini-btn" title="Undo last stroke (⌘Z)">↶</button>
+          <button id="btn-commit-draft" type="button" class="btn btn-primary btn-xs">Place</button>
+          <button id="btn-clear-draft" type="button" class="icon-btn" title="Clear draft">✕</button>
+        </div>
+      </div>
+
+      <!-- Time-Lapse Replay Bar -->
+      <div id="replay-bar" class="replay-bar hidden">
+        <button id="replay-play" type="button" class="btn btn-primary btn-xs">Pause</button>
+        <button id="replay-speed" type="button" class="mini-btn mono" title="Playback speed">1×</button>
+        <input id="replay-slider" type="range" min="0" max="0" value="0" />
+        <span id="replay-counter" class="mono replay-counter">0 / 0</span>
+        <span id="replay-meta" class="replay-meta"></span>
+        <button id="replay-close" type="button" class="icon-btn" title="Exit replay">✕</button>
+      </div>
+
+      <!-- Floating Stamp Picker Popover (anchored above #tool-dock) -->
+      <div id="stamp-drawer" class="popover-card stamp-drawer hidden">
+        <div class="popover-header">
+          <span class="popover-title">Vector Stamps</span>
+          <button id="stamp-close" type="button" class="icon-btn" title="Hide stamp picker">✕</button>
+        </div>
+        <div id="stamp-grid" class="stamp-grid"></div>
+        <div class="stamp-footer">
+          <span class="muted-hint">Stamp size</span>
+          <div class="seg-group">
+            <button type="button" class="mini-btn" data-scale="0.7">0.7×</button>
+            <button type="button" class="mini-btn active" data-scale="1">1×</button>
+            <button type="button" class="mini-btn" data-scale="1.35">1.4×</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom-Center Ergonomic Floating Tool Pill (tldraw / Figma style) -->
+      <aside id="tool-dock" class="tool-dock" aria-label="Canvas tools">
+        <button type="button" class="tool-btn active" data-tool="select" title="Select, Move, Resize &amp; Marquee (V)">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 3l14 9-7 2-3 7z"/></svg>
+          <span class="tool-key">V</span>
+        </button>
+        <button type="button" class="tool-btn" data-tool="pan" title="Pan Canvas (H or hold Space)">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 11V6a2 2 0 0 0-4 0v5M14 10V4a2 2 0 0 0-4 0v6M10 10.5V6a2 2 0 0 0-4 0v8l-1.6-1.6a2 2 0 0 0-2.8 2.8l5.2 5.2A4 4 0 0 0 9.6 22H15a5 5 0 0 0 5-5v-5a2 2 0 0 0-2-2z"/></svg>
+          <span class="tool-key">H</span>
+        </button>
+        <div class="dock-sep"></div>
+        <button type="button" class="tool-btn" data-tool="card" title="Service / Architecture Card (B)">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="3" y="4" width="18" height="16" rx="3" />
+            <line x1="3" y1="9.5" x2="21" y2="9.5" />
+            <circle cx="7" cy="6.8" r="1" fill="currentColor" />
+          </svg>
+          <span class="tool-key">B</span>
+        </button>
+        <button type="button" class="tool-btn" data-tool="arrow" title="Bound Orthogonal Connector / Arrow (A)">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="19" x2="19" y2="5"/><polyline points="9 5 19 5 19 15"/></svg>
+          <span class="tool-key">A</span>
+        </button>
+        <button type="button" class="tool-btn" data-tool="sticky" title="Sticky Note (N)">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M5 4h14a1 1 0 0 1 1 1v10l-5 5H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z" />
+            <polyline points="15 20 15 15 20 15" />
+          </svg>
+          <span class="tool-key">N</span>
+        </button>
+        <button type="button" class="tool-btn" data-tool="pin" title="Spatial Review Pin (M)">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
+          </svg>
+          <span class="tool-key">M</span>
+        </button>
+        <div class="dock-sep"></div>
+        <button type="button" class="tool-btn" data-tool="pen" title="Smooth Freehand Pen (P)">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/></svg>
+          <span class="tool-key">P</span>
+        </button>
+        <button type="button" class="tool-btn" data-tool="rect" title="Rectangle (R)">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="5" width="16" height="14" rx="2.5"/></svg>
+          <span class="tool-key">R</span>
+        </button>
+        <button type="button" class="tool-btn" data-tool="circle" title="Circle (C)">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/></svg>
+          <span class="tool-key">C</span>
+        </button>
+        <button type="button" class="tool-btn" data-tool="text" title="Text Label (T)">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
+          <span class="tool-key">T</span>
+        </button>
+        <button type="button" class="tool-btn" data-tool="frame" title="Named Frame / Slide Section (F)">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="7" y1="3" x2="7" y2="21" />
+            <line x1="17" y1="3" x2="17" y2="21" />
+            <line x1="3" y1="7" x2="21" y2="7" />
+            <line x1="3" y1="17" x2="21" y2="17" />
+          </svg>
+          <span class="tool-key">F</span>
+        </button>
+        <button type="button" class="tool-btn" data-tool="stamp" title="Vector Stamps (S)">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.8 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2"/></svg>
+          <span class="tool-key">S</span>
+        </button>
+        <div class="dock-sep dock-cmd-sep"></div>
+        <button id="dock-cmd-btn" type="button" class="dock-cmd-btn" title="Quick search, drop cards, switch lenses, or paste Mermaid (⌘K)">
+          <span class="dock-cmd-kbd mono">⌘K</span>
+          <span class="dock-cmd-placeholder">Command…</span>
+        </button>
+      </aside>
+
+      <!-- Presentation Mode Bar (shown only when body.present-mode is active) -->
+      <div id="present-bar" class="present-bar hidden" role="region" aria-label="Frame Presentation Controls">
+        <button id="present-prev" type="button" class="btn btn-secondary btn-sm" title="Previous Frame (←)">← Prev</button>
+        <div class="present-meta">
+          <span id="present-counter" class="mono present-counter">Slide 1 / 1</span>
+          <span class="bar-sep"></span>
+          <span id="present-title" class="present-title">Overview</span>
+        </div>
+        <button id="present-next" type="button" class="btn btn-secondary btn-sm" title="Next Frame (→)">Next →</button>
+        <span class="bar-sep"></span>
+        <button id="present-exit" type="button" class="mini-btn" title="Exit Presentation Mode (Esc)">Exit (Esc)</button>
+      </div>
+
+      <!-- Bottom-Left Compact Zoom, Coords & Quick View Pill -->
+      <div class="coords-pill mono">
+        <span id="coord-readout">t:0:0 · 0, 0</span>
+        <span class="island-sep"></span>
+        <button id="zoom-out" type="button" class="zoom-btn" title="Zoom out">−</button>
+        <button id="zoom-readout" type="button" class="zoom-reset" title="Reset zoom to 100%">100%</button>
+        <button id="zoom-in" type="button" class="zoom-btn" title="Zoom in">+</button>
+        <span class="island-sep"></span>
+        <button id="btn-fit" type="button" class="zoom-reset" title="Fit all content in view (0)">Fit</button>
+        <button id="btn-replay" type="button" class="zoom-btn" title="Time-lapse creation replay">▶</button>
+        <button id="btn-help" type="button" class="zoom-btn" title="Keyboard shortcuts (?)">?</button>
+      </div>
+
+      <!-- Bottom-Right Live Minimap -->
+      <div class="minimap-wrap" title="Click or drag minimap to navigate">
+        <canvas id="minimap" width="176" height="114"></canvas>
+        <span class="minimap-label mono">MAP</span>
+      </div>
+    </main>
+
+    <!-- Collapsible Right Drawer 1: Spatial Review Threads (hidden by default) -->
+    <aside id="reviews-drawer" class="right-drawer reviews-drawer hidden" aria-label="Review Threads">
+      <div class="drawer-header">
+        <div class="popover-title-group">
+          <span class="popover-title">Review Threads</span>
+          <span id="reviews-drawer-total" class="mono muted-hint">0</span>
+        </div>
+        <button id="reviews-drawer-close" type="button" class="icon-btn" title="Close Review Threads">✕</button>
+      </div>
+
+      <div class="drawer-filter-tabs" role="tablist" aria-label="Filter review threads">
+        <button type="button" class="drawer-filter-btn active" data-review-filter="open" role="tab" aria-selected="true">
+          Open <span id="reviews-count-open" class="mono">0</span>
+        </button>
+        <button type="button" class="drawer-filter-btn" data-review-filter="resolved" role="tab" aria-selected="false">
+          Resolved <span id="reviews-count-resolved" class="mono">0</span>
+        </button>
+        <button type="button" class="drawer-filter-btn" data-review-filter="all" role="tab" aria-selected="false">
+          All <span id="reviews-count-all" class="mono">0</span>
+        </button>
+      </div>
+
+      <div id="reviews-role-hint" class="reviews-role-hint hidden"></div>
+
+      <div id="reviews-list" class="reviews-list">
+        <div class="rail-empty-hint">No spatial review pins yet. Press <kbd>M</kbd> and click any card or area on the canvas to start a signed review thread.</div>
+      </div>
+
+      <div class="drawer-footer">
+        <button id="btn-drop-pin" type="button" class="btn btn-violet btn-sm btn-full">+ Drop Spatial Review Pin (M)</button>
+      </div>
+    </aside>
+
+    <!-- Collapsible Right Drawer 2: LastDB Record Inspector (hidden by default; opened via { } on selection bar) -->
+    <aside id="inspector" class="right-drawer inspector hidden" aria-label="LastDB Record Inspector">
+      <div class="drawer-header">
+        <div class="popover-title-group">
+          <span id="insp-kind" class="kind-pill">card</span>
+          <span id="insp-size" class="mono muted-hint">0 B</span>
+        </div>
+        <button id="insp-close" type="button" class="icon-btn" title="Close Inspector (Esc)">✕</button>
+      </div>
+
+      <div class="drawer-scroll">
+        <h3 id="insp-title" class="insp-title">Untitled</h3>
+
+        <div class="insp-author-card">
+          <span id="insp-author-avatar" class="avatar-dot"></span>
+          <div class="insp-author-meta">
+            <div id="insp-author-name" class="insp-author-name"></div>
+            <div id="insp-key" class="insp-author-key mono"></div>
+          </div>
+        </div>
+
+        <div class="node-kv">
+          <div class="kv-row"><span class="kv-k">Hash (tile)</span><span id="insp-tile" class="kv-v mono"></span></div>
+          <div class="kv-row"><span class="kv-k">Range</span><span id="insp-range" class="kv-v mono"></span></div>
+          <div class="kv-row"><span class="kv-k">Bounds</span><span id="insp-bounds" class="kv-v mono"></span></div>
+          <div class="kv-row hidden" id="insp-frame-row"><span class="kv-k">Contains</span><span id="insp-frame-count" class="kv-v mono"></span></div>
+          <div class="kv-row hidden" id="insp-revision-row"><span class="kv-k">Revision</span><span id="insp-revision" class="kv-v mono"></span></div>
+          <div class="kv-row"><span class="kv-k">Placed</span><span id="insp-time" class="kv-v"></span></div>
+        </div>
+
+        <div class="insp-util-row">
+          <button id="insp-edit" type="button" class="btn btn-secondary btn-sm hidden" title="Double-click block to edit">Edit</button>
+          <button id="insp-duplicate" type="button" class="btn btn-secondary btn-sm" title="Duplicate offset +28px (⌘D)">Duplicate</button>
+          <button id="insp-copy-svg" type="button" class="btn btn-secondary btn-sm" title="Copy clean SVG to clipboard">Copy SVG</button>
+        </div>
+
+        <div class="insp-actions">
+          <button id="insp-delete" type="button" class="btn btn-danger">Delete Element</button>
+          <button id="insp-mute" type="button" class="btn btn-secondary">Mute Author Locally</button>
+        </div>
+      </div>
+    </aside>
   </div>
 
   <!-- Floating Hover Tooltip for Elements -->
   <div id="hover-pill" class="hover-pill hidden"></div>
 
-  <!-- Top-Left Floating Identity Island -->
-  <div class="hud-island hud-top-left">
-    <div class="brand-wrap">
-      <span class="brand-logo" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.3">
-          <rect x="3" y="3" width="7.5" height="7.5" rx="2" />
-          <rect x="13.5" y="3" width="7.5" height="7.5" rx="2" opacity="0.5" />
-          <rect x="3" y="13.5" width="7.5" height="7.5" rx="2" opacity="0.5" />
-          <circle cx="17.25" cy="17.25" r="3.75" />
-        </svg>
-      </span>
-      <span class="brand-name">VectorPlace</span>
-    </div>
-    <div class="island-sep"></div>
-    <button id="node-pill-btn" class="role-pill-btn" title="Inspect local LastDB node, canvases, sharing & authors">
-      <span id="role-dot" class="role-dot"></span>
-      <span id="role-text">Connecting…</span>
-      <svg class="chevron" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6l4 4 4-4"/></svg>
-    </button>
-    <button id="authors-btn" class="authors-pill" title="View all cryptographic authors on this canvas">
-      <span id="author-dots" class="author-dots"></span>
-      <span id="author-count" class="mono">0</span>
-    </button>
-  </div>
-
-  <!-- Top-Right Floating View & Utility Island -->
-  <div class="hud-island hud-top-right">
-    <button id="sync-btn" class="sync-pill" title="Local replica synced via /v1/x/changes · Click to refresh now">
-      <span id="sync-dot" class="sync-dot"></span>
-      <span id="count-label" class="mono">0</span>
-      <span class="sync-sub">Live</span>
-    </button>
-    <div class="island-sep"></div>
-    <button id="btn-palette" class="hud-btn hud-kbd-btn" title="Instant local search & commands (⌘K)">
-      <span class="mono">⌘K</span>
-    </button>
-    <button id="btn-mermaid" class="hud-btn" title="Import Mermaid diagram as editable cards & arrows">
-      <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8">
-        <rect x="1.5" y="2" width="4.5" height="4" rx="1" />
-        <rect x="10" y="10" width="4.5" height="4" rx="1" />
-        <path d="M6 4h3.5a2 2 0 0 1 2 2v4" />
-      </svg>
-      <span>Mermaid</span>
-    </button>
-    <button id="btn-export-svg" class="hud-btn" title="Copy clean standalone SVG to clipboard (with .svg download)">
-      <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8">
-        <path d="M8 2.5v7.5M5 7l3 3 3-3M2.5 11.5v1.5a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-1.5" />
-      </svg>
-      <span>SVG</span>
-    </button>
-    <button id="btn-replay" class="hud-icon-btn" title="Watch chronological creation replay">
-      <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><path d="M4 2.8v10.4L13 8 4 2.8z"/></svg>
-    </button>
-    <button id="btn-tiles" class="hud-btn active" title="Toggle LastDB HashRange spatial tile grid (t:col:row)"># Tiles</button>
-    <button id="btn-fit" class="hud-btn" title="Fit all canvas content in view (0)">Fit</button>
-    <button id="btn-theme" class="hud-icon-btn" title="Toggle dark / paper canvas">◐</button>
-    <button id="btn-help" class="hud-icon-btn" title="Keyboard shortcuts (?)">?</button>
-  </div>
-
-  <!-- Node, Canvases & Authors Popover (anchored under top-left island) -->
+  <!-- Local Node & Authors Popover (anchored under top-left role pill) -->
   <div id="node-popover" class="popover-card node-popover hidden">
     <div class="popover-header">
       <div class="popover-title-group">
         <span class="popover-title">Local LastDB Node</span>
         <span class="badge-zero">Zero Central DB</span>
       </div>
-      <button id="node-popover-close" class="icon-btn" aria-label="Close">✕</button>
+      <button id="node-popover-close" type="button" class="icon-btn" aria-label="Close">✕</button>
     </div>
 
     <div class="node-kv">
@@ -119,8 +588,8 @@
     </div>
 
     <div class="node-popover-actions">
-      <button id="btn-open-canvases" class="btn btn-secondary btn-sm">Canvases / Switch</button>
-      <button id="btn-open-share" class="btn btn-primary btn-sm">Share &amp; Grants</button>
+      <button id="btn-open-canvases" type="button" class="btn btn-secondary btn-sm">Canvases / Switch</button>
+      <button id="btn-open-share" type="button" class="btn btn-primary btn-sm">Share &amp; Grants</button>
     </div>
 
     <div class="popover-section-title">
@@ -130,268 +599,58 @@
     <div id="np-authors-list" class="authors-list"></div>
   </div>
 
-  <!-- Schema / Read-only / Connection Notice -->
-  <div id="status-banner" class="status-banner hidden"></div>
-
-  <!-- First-Run Empty-Canvas Welcome Card -->
-  <div id="empty-welcome" class="empty-welcome hidden">
-    <div class="empty-welcome-badge">Zero Central DB</div>
-    <h2>Blank VectorPlace Canvas</h2>
-    <p>Draw freely with the pen, drop cards &amp; sticky notes, or import a Mermaid diagram. Everything syncs directly through your local LastDB replica.</p>
-    <div class="empty-welcome-actions">
-      <button id="welcome-mermaid" class="btn btn-primary">Import Mermaid Diagram</button>
-      <button id="welcome-sticky" class="btn btn-secondary">Drop a Sticky Note (N)</button>
-      <button id="welcome-canvases" class="btn btn-secondary">Canvases &amp; Sharing</button>
-    </div>
-  </div>
-
-  <!-- Left Floating Tool Dock -->
-  <aside class="tool-dock" aria-label="Canvas tools">
-    <button class="tool-btn" data-tool="select" title="Select, Move (drag) &amp; Inspect (V)">
-      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 3l14 9-7 2-3 7z"/></svg>
-      <span class="tool-key">V</span>
-    </button>
-    <button class="tool-btn" data-tool="pan" title="Pan Canvas (H or hold Space)">
-      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 11V6a2 2 0 0 0-4 0v5M14 10V4a2 2 0 0 0-4 0v6M10 10.5V6a2 2 0 0 0-4 0v8l-1.6-1.6a2 2 0 0 0-2.8 2.8l5.2 5.2A4 4 0 0 0 9.6 22H15a5 5 0 0 0 5-5v-5a2 2 0 0 0-2-2z"/></svg>
-      <span class="tool-key">H</span>
-    </button>
-    <div class="dock-sep"></div>
-    <button class="tool-btn active" data-tool="pen" title="Smooth Freehand Pen (P)">
-      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/></svg>
-      <span class="tool-key">P</span>
-    </button>
-    <button class="tool-btn" data-tool="rect" title="Rectangle (R)">
-      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="5" width="16" height="14" rx="2.5"/></svg>
-      <span class="tool-key">R</span>
-    </button>
-    <button class="tool-btn" data-tool="circle" title="Circle (C)">
-      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/></svg>
-      <span class="tool-key">C</span>
-    </button>
-    <button class="tool-btn" data-tool="arrow" title="Arrow / Card Port Connector (A)">
-      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="19" x2="19" y2="5"/><polyline points="9 5 19 5 19 15"/></svg>
-      <span class="tool-key">A</span>
-    </button>
-    <button class="tool-btn" data-tool="text" title="Text Label (T)">
-      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
-      <span class="tool-key">T</span>
-    </button>
-    <button class="tool-btn" data-tool="stamp" title="Vector Stamps (S)">
-      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.8 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2"/></svg>
-      <span class="tool-key">S</span>
-    </button>
-    <div class="dock-sep"></div>
-    <button class="tool-btn" data-tool="sticky" title="Sticky Note (N)">
-      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2">
-        <path d="M5 4h14a1 1 0 0 1 1 1v10l-5 5H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z" />
-        <polyline points="15 20 15 15 20 15" />
-      </svg>
-      <span class="tool-key">N</span>
-    </button>
-    <button class="tool-btn" data-tool="card" title="Service / Architecture Card (B)">
-      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2">
-        <rect x="3" y="4" width="18" height="16" rx="3" />
-        <line x1="3" y1="9.5" x2="21" y2="9.5" />
-        <circle cx="7" cy="6.8" r="1" fill="currentColor" />
-      </svg>
-      <span class="tool-key">B</span>
-    </button>
-    <button class="tool-btn" data-tool="frame" title="Named Frame / Zone (F)">
-      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2">
-        <line x1="7" y1="3" x2="7" y2="21" />
-        <line x1="17" y1="3" x2="17" y2="21" />
-        <line x1="3" y1="7" x2="21" y2="7" />
-        <line x1="3" y1="17" x2="21" y2="17" />
-      </svg>
-      <span class="tool-key">F</span>
-    </button>
-  </aside>
-
-  <!-- Floating Stamp Picker Popover (opens on demand, auto-closes when placing) -->
-  <div id="stamp-drawer" class="popover-card stamp-drawer hidden">
-    <div class="popover-header">
-      <span class="popover-title">Vector Stamps</span>
-      <button id="stamp-close" class="icon-btn" title="Hide picker (canvas stays ready to stamp)">✕</button>
-    </div>
-    <div id="stamp-grid" class="stamp-grid"></div>
-    <div class="stamp-footer">
-      <span class="muted-hint">Stamp size</span>
-      <div class="seg-group">
-        <button class="mini-btn" data-scale="0.7">0.7×</button>
-        <button class="mini-btn active" data-scale="1">1×</button>
-        <button class="mini-btn" data-scale="1.35">1.4×</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Right Record Inspector Card -->
-  <aside id="inspector" class="popover-card inspector hidden">
+  <!-- Async Diff Digest Popover (anchored under top-right ✦ N updates pill) -->
+  <div id="diff-popover" class="popover-card diff-popover hidden">
     <div class="popover-header">
       <div class="popover-title-group">
-        <span id="insp-kind" class="kind-pill">stamp</span>
-        <span id="insp-size" class="mono muted-hint">0 B</span>
+        <span class="popover-title">Recent Updates</span>
+        <span id="diff-popover-badge" class="badge-amber">0 unseen</span>
       </div>
-      <button id="insp-close" class="icon-btn" title="Close (Esc)">✕</button>
-    </div>
-    <h3 id="insp-title" class="insp-title">Untitled</h3>
-
-    <div class="insp-author-card">
-      <span id="insp-author-avatar" class="avatar-dot"></span>
-      <div class="insp-author-meta">
-        <div id="insp-author-name" class="insp-author-name"></div>
-        <div id="insp-key" class="insp-author-key mono"></div>
-      </div>
+      <button id="diff-popover-close" type="button" class="icon-btn" aria-label="Close">✕</button>
     </div>
 
-    <div class="node-kv">
-      <div class="kv-row"><span class="kv-k">Hash (tile)</span><span id="insp-tile" class="kv-v mono"></span></div>
-      <div class="kv-row"><span class="kv-k">Range</span><span id="insp-range" class="kv-v mono"></span></div>
-      <div class="kv-row"><span class="kv-k">Bounds</span><span id="insp-bounds" class="kv-v mono"></span></div>
-      <div class="kv-row hidden" id="insp-frame-row"><span class="kv-k">Contains</span><span id="insp-frame-count" class="kv-v mono"></span></div>
-      <div class="kv-row"><span class="kv-k">Placed</span><span id="insp-time" class="kv-v"></span></div>
+    <div class="diff-toolbar">
+      <label class="mode-toggle">
+        <input type="checkbox" id="btn-diff-highlight" checked />
+        <span>Highlight on Canvas</span>
+      </label>
+      <button id="btn-diff-clear" type="button" class="mini-btn">Mark All Seen</button>
     </div>
 
-    <div class="insp-util-row">
-      <button id="insp-edit" class="btn btn-secondary btn-sm hidden" title="Double-click block to edit">Edit</button>
-      <button id="insp-duplicate" class="btn btn-secondary btn-sm" title="Duplicate offset +28px (⌘D)">Duplicate</button>
-      <button id="insp-copy-svg" class="btn btn-secondary btn-sm" title="Copy clean SVG to clipboard">Copy SVG</button>
+    <div id="diff-list" class="diff-list">
+      <div class="rail-empty-hint">You are all caught up with local /v1/x/changes.</div>
     </div>
+  </div>
 
-    <div class="insp-actions">
-      <button id="insp-delete" class="btn btn-danger">Delete Element</button>
-      <button id="insp-mute" class="btn btn-secondary">Mute Author Locally</button>
-    </div>
-  </aside>
-
-  <!-- Shortcuts Help Modal -->
+  <!-- Shortcuts Help Popover -->
   <div id="help-popover" class="popover-card help-popover hidden">
     <div class="popover-header">
       <span class="popover-title">Shortcuts &amp; Tips</span>
-      <button id="help-close" class="icon-btn">✕</button>
+      <button id="help-close" type="button" class="icon-btn" aria-label="Close">✕</button>
     </div>
     <div class="shortcut-grid">
       <span><kbd>⌘K</kbd> Search / Cmds</span>
-      <span><kbd>V</kbd> Select / Move</span>
-      <span><kbd>N</kbd> Sticky Note</span>
+      <span><kbd>V</kbd> Select / Marquee</span>
       <span><kbd>B</kbd> Service Card</span>
+      <span><kbd>A</kbd> Bound Connector</span>
+      <span><kbd>N</kbd> Sticky Note</span>
+      <span><kbd>M</kbd> Review Pin</span>
       <span><kbd>F</kbd> Named Frame</span>
-      <span><kbd>A</kbd> Snap Connector</span>
       <span><kbd>P</kbd> Smooth Pen</span>
+      <span><kbd>R</kbd> <kbd>C</kbd> <kbd>T</kbd> Shapes / Text</span>
       <span><kbd>S</kbd> Vector Stamps</span>
-      <span><kbd>R</kbd> <kbd>C</kbd> <kbd>T</kbd> Shapes/Text</span>
+      <span><kbd>[</kbd> Toggle Rail</span>
       <span><kbd>Space</kbd> Hold to Pan</span>
       <span><kbd>⌘D</kbd> Duplicate</span>
-      <span><kbd>DblClick</kbd> Edit Block</span>
-      <span><kbd>Shift</kbd> 16px Snap Move</span>
+      <span><kbd>DblClick</kbd> Inline Edit</span>
+      <span><kbd>Shift</kbd> Snap / Multi-Sel</span>
       <span><kbd>0</kbd> Fit Canvas</span>
       <span><kbd>⌘Z</kbd> Undo Batch</span>
       <span><kbd>Del</kbd> Delete Selected</span>
     </div>
     <p class="help-foot">
-      Every block lives in your local LastDB replica under <code>vectorplace/Element</code>. No central database, no app backend.
+      Every record lives in your local LastDB replica under <code>vectorplace/Element</code>. Zero central DB, cryptographic authorship, and Layer 2 write/submit protection.
     </p>
-  </div>
-
-  <!-- Bottom Floating Contextual Style & Commit Bar -->
-  <div id="style-bar" class="style-bar hidden">
-    <div id="active-stamp-chip" class="active-stamp-chip hidden">
-      <button id="btn-change-stamp" class="mini-btn active" title="Open stamp library">★ <span id="active-stamp-name">Stamp</span> ▾</button>
-      <div class="bar-sep"></div>
-    </div>
-    <div id="color-swatches" class="swatches"></div>
-    <div id="stroke-controls" class="stroke-controls">
-      <div class="bar-sep"></div>
-      <div class="seg-group" title="Stroke width">
-        <button class="mini-btn" data-sw="2">S</button>
-        <button class="mini-btn active" data-sw="4">M</button>
-        <button class="mini-btn" data-sw="7">L</button>
-      </div>
-      <button id="btn-fill" class="mini-btn" title="Toggle translucent shape fill">Fill</button>
-      <div class="bar-sep"></div>
-      <label class="mode-toggle" title="Bundle multiple strokes into a single coarse-grained LastDB record (max 512×512)">
-        <input type="checkbox" id="chk-batch" />
-        <span>Batch</span>
-      </label>
-    </div>
-    <div id="draft-controls" class="draft-controls hidden">
-      <div class="bar-sep"></div>
-      <input id="draft-title" type="text" maxlength="80" placeholder="Caption…" class="draft-input" />
-      <span id="draft-bytes" class="mono draft-bytes">0 B</span>
-      <button id="btn-undo-draft" class="mini-btn" title="Undo last stroke (⌘Z)">↶</button>
-      <button id="btn-commit-draft" class="btn btn-primary btn-sm">Place</button>
-      <button id="btn-clear-draft" class="icon-btn" title="Clear draft">✕</button>
-    </div>
-  </div>
-
-  <!-- Time-Lapse Replay Bar -->
-  <div id="replay-bar" class="replay-bar hidden">
-    <button id="replay-play" class="btn btn-primary btn-sm">Pause</button>
-    <button id="replay-speed" class="mini-btn mono" title="Playback speed">1×</button>
-    <input id="replay-slider" type="range" min="0" max="0" value="0" />
-    <span id="replay-counter" class="mono replay-counter">0 / 0</span>
-    <span id="replay-meta" class="replay-meta"></span>
-    <button id="replay-close" class="icon-btn" title="Exit replay">✕</button>
-  </div>
-
-  <!-- Inline Text Input Popover -->
-  <div id="text-popover" class="text-popover hidden">
-    <input id="text-input" type="text" maxlength="120" placeholder="Type label and press Enter…" />
-    <label class="mono-check"><input type="checkbox" id="text-mono" checked /> mono</label>
-    <button id="text-commit" class="btn btn-primary btn-sm">Place</button>
-  </div>
-
-  <!-- Inline Sticky Note Popover -->
-  <div id="sticky-popover" class="popover-card block-popover hidden">
-    <div class="popover-header">
-      <span class="popover-title">New Sticky Note</span>
-      <button id="sticky-close" class="icon-btn">✕</button>
-    </div>
-    <input id="sticky-title" type="text" maxlength="80" class="modal-input" placeholder="Title (optional)…" />
-    <textarea id="sticky-body" rows="3" maxlength="500" class="modal-textarea" placeholder="Write feedback, decision, or note… (⌘↵ to place)"></textarea>
-    <div class="popover-form-footer">
-      <div id="sticky-colors" class="chip-swatches"></div>
-      <div class="popover-btn-group">
-        <button id="sticky-cancel" class="btn btn-secondary btn-sm">Cancel</button>
-        <button id="sticky-submit" class="btn btn-primary btn-sm">Place Note</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Inline Service Card Popover -->
-  <div id="card-popover" class="popover-card block-popover hidden">
-    <div class="popover-header">
-      <span class="popover-title">New Service Card</span>
-      <button id="card-close" class="icon-btn">✕</button>
-    </div>
-    <input id="card-title" type="text" maxlength="80" class="modal-input" placeholder="Service or component name…" />
-    <input id="card-subtitle" type="text" maxlength="100" class="modal-input" placeholder="Subtitle, runtime, or port (optional)…" />
-    <div id="card-statuses" class="status-pill-row"></div>
-    <div class="popover-form-footer">
-      <div id="card-colors" class="chip-swatches"></div>
-      <div class="popover-btn-group">
-        <button id="card-cancel" class="btn btn-secondary btn-sm">Cancel</button>
-        <button id="card-submit" class="btn btn-primary btn-sm">Place Card</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Inline Named Frame Popover -->
-  <div id="frame-popover" class="popover-card block-popover hidden">
-    <div class="popover-header">
-      <div class="popover-title-group">
-        <span class="popover-title">Named Frame</span>
-        <span id="frame-dim-hint" class="mono muted-hint">640×400</span>
-      </div>
-      <button id="frame-close" class="icon-btn">✕</button>
-    </div>
-    <input id="frame-title" type="text" maxlength="80" class="modal-input" placeholder="Zone or section title…" />
-    <div class="popover-form-footer">
-      <div id="frame-colors" class="chip-swatches"></div>
-      <div class="popover-btn-group">
-        <button id="frame-cancel" class="btn btn-secondary btn-sm">Cancel</button>
-        <button id="frame-submit" class="btn btn-primary btn-sm">Create Frame</button>
-      </div>
-    </div>
   </div>
 
   <!-- ⌘K Instant Local Search & Command Palette -->
@@ -402,7 +661,7 @@
           <circle cx="11" cy="11" r="7" />
           <line x1="20" y1="20" x2="16.2" y2="16.2" />
         </svg>
-        <input id="palette-input" type="text" class="palette-input" placeholder="Jump to frame, card, sticky note, author, or run a command…" autocomplete="off" />
+        <input id="palette-input" type="text" class="palette-input" placeholder="Jump to frame, card, review pin, sticky, author, or run a command…" autocomplete="off" />
         <span id="palette-count" class="mono muted-hint">0 local</span>
       </div>
       <div id="palette-list" class="palette-list"></div>
@@ -420,10 +679,10 @@
     <div class="modal-dialog modal-lg" role="dialog" aria-label="Import Mermaid Diagram">
       <div class="modal-header">
         <div class="popover-title-group">
-          <span class="modal-title">Import Mermaid Diagram</span>
-          <span class="badge-zero">Cards + Connectors + Frame</span>
+          <span class="modal-title">Import Mermaid Blueprint</span>
+          <span class="badge-zero">Cards + Bound Arrows + Frame</span>
         </div>
-        <button id="mermaid-close" class="icon-btn" aria-label="Close">✕</button>
+        <button id="mermaid-close" type="button" class="icon-btn" aria-label="Close">✕</button>
       </div>
       <div class="modal-body">
         <div class="modal-field-label">Starter Templates</div>
@@ -442,10 +701,10 @@
         <div id="mermaid-error" class="modal-error hidden"></div>
       </div>
       <div class="modal-footer">
-        <span class="muted-hint">Places editable Service Cards &amp; arrows centered in your current view.</span>
+        <span class="muted-hint">Places editable Service Cards &amp; bound connectors centered in view.</span>
         <div class="popover-btn-group">
-          <button id="mermaid-cancel" class="btn btn-secondary">Cancel</button>
-          <button id="mermaid-submit" class="btn btn-primary">Generate Diagram</button>
+          <button id="mermaid-cancel" type="button" class="btn btn-secondary">Cancel</button>
+          <button id="mermaid-submit" type="button" class="btn btn-primary">Generate Diagram</button>
         </div>
       </div>
     </div>
@@ -459,7 +718,7 @@
           <span class="modal-title">Canvases &amp; Sharing</span>
           <span class="badge-zero">Local LastDB Node</span>
         </div>
-        <button id="canvas-modal-close" class="icon-btn" aria-label="Close">✕</button>
+        <button id="canvas-modal-close" type="button" class="icon-btn" aria-label="Close">✕</button>
       </div>
 
       <div class="modal-tabs">
@@ -519,7 +778,7 @@
               <div class="inline-form-row">
                 <select id="grant-role" class="modal-select">
                   <option value="read">read (view only)</option>
-                  <option value="submit" selected>submit (proposals + own notes)</option>
+                  <option value="submit" selected>submit (review pins + own notes)</option>
                   <option value="write">write (direct commits)</option>
                 </select>
                 <select id="grant-period" class="modal-select">
@@ -537,7 +796,7 @@
     </div>
   </div>
 
-  <!-- Double-Click Block Editor Modal -->
+  <!-- Structured Block & Pin Editor Modal -->
   <div id="block-editor-modal" class="modal-backdrop hidden">
     <div class="modal-dialog modal-sm" role="dialog" aria-label="Edit Block">
       <div class="modal-header">
@@ -545,7 +804,7 @@
           <span id="block-editor-heading" class="modal-title">Edit Block</span>
           <span id="block-editor-kind" class="kind-pill">card</span>
         </div>
-        <button id="be-close" class="icon-btn" aria-label="Close">✕</button>
+        <button id="be-close" type="button" class="icon-btn" aria-label="Close">✕</button>
       </div>
       <div class="modal-body modal-stack">
         <label id="be-row-title" class="modal-field">
@@ -555,17 +814,27 @@
 
         <label id="be-row-subtitle" class="modal-field hidden">
           <span class="modal-field-label">Subtitle</span>
-          <input id="be-subtitle" type="text" maxlength="120" class="modal-input" placeholder="Optional subtitle or metadata…" />
+          <input id="be-subtitle" type="text" maxlength="120" class="modal-input" placeholder="Optional runtime, port, or description…" />
+        </label>
+
+        <label id="be-row-metric" class="modal-field hidden">
+          <span class="modal-field-label">Live Metric (optional)</span>
+          <input id="be-metric" type="text" maxlength="64" class="modal-input mono" placeholder="e.g. p99 48ms · 98.3% warm" />
         </label>
 
         <label id="be-row-body" class="modal-field hidden">
-          <span class="modal-field-label">Note Body</span>
+          <span id="be-body-label" class="modal-field-label">Note Body</span>
           <textarea id="be-body" rows="4" maxlength="500" class="modal-textarea"></textarea>
         </label>
 
         <div id="be-row-status" class="modal-field hidden">
-          <span class="modal-field-label">Status</span>
+          <span class="modal-field-label">Health Status</span>
           <div id="be-status-pills" class="status-pill-row"></div>
+        </div>
+
+        <div id="be-row-pin-status" class="modal-field hidden">
+          <span class="modal-field-label">Review Status</span>
+          <div id="be-pin-status-pills" class="status-pill-row status-pill-row-2"></div>
         </div>
 
         <div id="be-row-color" class="modal-field">
@@ -578,26 +847,11 @@
       <div class="modal-footer">
         <span class="muted-hint">Updates record in LastDB via PATCH</span>
         <div class="popover-btn-group">
-          <button id="be-cancel" class="btn btn-secondary">Cancel</button>
-          <button id="be-save" class="btn btn-primary">Save Changes</button>
+          <button id="be-cancel" type="button" class="btn btn-secondary">Cancel</button>
+          <button id="be-save" type="button" class="btn btn-primary">Save Changes</button>
         </div>
       </div>
     </div>
-  </div>
-
-  <!-- Bottom-Left Compact Zoom & Coordinates Pill -->
-  <div class="coords-pill mono">
-    <span id="coord-readout">t:0:0 · 0, 0</span>
-    <span class="island-sep"></span>
-    <button id="zoom-out" class="zoom-btn" title="Zoom out">−</button>
-    <button id="zoom-readout" class="zoom-reset" title="Reset zoom to 100%">100%</button>
-    <button id="zoom-in" class="zoom-btn" title="Zoom in">+</button>
-  </div>
-
-  <!-- Bottom-Right Live Minimap -->
-  <div class="minimap-wrap" title="Click or drag minimap to fly anywhere">
-    <canvas id="minimap" width="176" height="114"></canvas>
-    <span class="minimap-label mono">MAP</span>
   </div>
 
   <!-- Toast Notifications -->

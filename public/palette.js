@@ -1,6 +1,32 @@
-// Instant local search & command palette (⌘K / Ctrl+K) for VectorPlace.
+// Instant local search & command palette (⌘K / Ctrl+K) for VectorPlace v0.2.
 
-function extractSearchText(item, meta) {
+function isPinElement(item, meta) {
+  if (!item) return false;
+  return item.element_kind === 'pin' || meta?.block === 'pin';
+}
+
+function isPinResolved(meta) {
+  return Boolean(
+    meta?.resolved || meta?.pin_status === 'resolved' || meta?.status === 'resolved',
+  );
+}
+
+function resolveTargetCardTitle(meta, elementById) {
+  if (!meta) return '';
+  if (meta.target_title) return String(meta.target_title);
+  if (meta.target_id) {
+    const target = elementById.get(String(meta.target_id));
+    if (target) {
+      const tMeta = Array.isArray(target.primitives)
+        ? target.primitives.find((p) => p && p.t === 'meta')
+        : null;
+      return tMeta?.title || target.element_title || '';
+    }
+  }
+  return '';
+}
+
+function extractSearchText(item, meta, elementById) {
   const parts = [
     item.element_title || '',
     item.element_kind || '',
@@ -12,8 +38,30 @@ function extractSearchText(item, meta) {
     if (meta.block) parts.push(meta.block);
     if (meta.title) parts.push(meta.title);
     if (meta.subtitle) parts.push(meta.subtitle);
+    if (meta.metric) parts.push(meta.metric);
     if (meta.body) parts.push(meta.body);
     if (meta.status) parts.push(meta.status);
+    if (meta.label) parts.push(meta.label);
+
+    if (isPinElement(item, meta)) {
+      parts.push('pin', 'review', 'comment', isPinResolved(meta) ? 'resolved' : 'open');
+      if (meta.pin_number !== undefined) parts.push(`#${meta.pin_number}`);
+      const targetTitle = resolveTargetCardTitle(meta, elementById);
+      if (targetTitle) parts.push(targetTitle);
+      if (Array.isArray(meta.replies)) {
+        for (const r of meta.replies) {
+          if (!r) continue;
+          if (typeof r === 'string') {
+            parts.push(r);
+          } else {
+            if (r.body) parts.push(r.body);
+            if (r.text) parts.push(r.text);
+            if (r.author_label) parts.push(r.author_label);
+            if (r.author) parts.push(r.author);
+          }
+        }
+      }
+    }
   }
   for (const p of item.primitives ?? []) {
     if (p && p.t === 'text' && p.text) {
@@ -26,14 +74,16 @@ function extractSearchText(item, meta) {
 function elementPrimaryLabel(item, meta) {
   if (meta?.title) return meta.title;
   if (item.element_title) return item.element_title;
-  if (meta?.body) return meta.body.split('\n')[0].slice(0, 64);
+  if (meta?.body) return meta.body.split('\n')[0].slice(0, 68);
   for (const p of item.primitives ?? []) {
-    if (p && p.t === 'text' && p.text) return p.text.slice(0, 64);
+    if (p && p.t === 'text' && p.text) return p.text.slice(0, 68);
   }
   return `${item.element_kind || 'element'} (${item.primitives?.length ?? 0} ops)`;
 }
 
 function elementSnippet(item, meta) {
+  if (meta?.metric && meta?.subtitle) return `${meta.subtitle} · ${meta.metric}`;
+  if (meta?.metric) return meta.metric;
   if (meta?.subtitle) return meta.subtitle;
   if (meta?.body) {
     const clean = meta.body.replace(/\s+/g, ' ').trim();
@@ -60,6 +110,104 @@ function countItemsInFrame(frame, allItems, isFrame) {
   return count;
 }
 
+function buildBuiltinPrismCommands(ctx) {
+  const clickEl = (selector) => {
+    const el = document.querySelector(selector);
+    if (el && typeof el.click === 'function') el.click();
+  };
+
+  const isPresenting = Boolean(
+    ctx.isPresenting ? ctx.isPresenting() : document.body.classList.contains('present-mode'),
+  );
+  const isLight = Boolean(
+    ctx.getTheme ? ctx.getTheme() === 'light' : document.body.classList.contains('theme-light'),
+  );
+  const unseenCount = typeof ctx.getUnseenCount === 'function' ? ctx.getUnseenCount() : null;
+
+  return [
+    {
+      id: 'lens-arch',
+      title: 'Switch Lens: Architecture',
+      subtitle: 'Clean structural view of cards, frames, and bound connectors',
+      keywords: 'lens view architecture diagram default',
+      icon: '◈',
+      run: () => (ctx.setLens ? ctx.setLens('arch') : clickEl('#lens-switcher [data-lens="arch"]')),
+    },
+    {
+      id: 'lens-status',
+      title: 'Switch Lens: Live Status',
+      subtitle: 'Highlight service health rings and live latency / warm-set metric strips',
+      keywords: 'lens view live status ops metrics telemetry health',
+      icon: '●',
+      run: () => (ctx.setLens ? ctx.setLens('status') : clickEl('#lens-switcher [data-lens="status"]')),
+    },
+    {
+      id: 'lens-reviews',
+      title: 'Switch Lens: Reviews',
+      subtitle: 'Spotlight spatial review pins and open RFC review threads drawer',
+      keywords: 'lens view reviews rfc pins comments feedback',
+      icon: '◉',
+      run: () => (ctx.setLens ? ctx.setLens('reviews') : clickEl('#lens-switcher [data-lens="reviews"]')),
+    },
+    {
+      id: 'lens-tiles',
+      title: 'Switch Lens: Tiles',
+      subtitle: 'Overlay LastDB HashRange spatial tile boundaries (t:col:row)',
+      keywords: 'lens view tiles grid hashrange lastdb partitions',
+      icon: '#',
+      run: () => (ctx.setLens ? ctx.setLens('tiles') : clickEl('#lens-switcher [data-lens="tiles"]')),
+    },
+    {
+      id: 'theme',
+      title: isLight ? 'Switch to Warm Graphite Theme' : 'Switch to Warm Paper Theme',
+      subtitle: 'Toggle canvas surface between Warm Paper and Warm Graphite',
+      keywords: 'theme light dark warm paper graphite appearance mode',
+      icon: '◐',
+      run: () => (ctx.toggleTheme ? ctx.toggleTheme() : clickEl('#btn-theme')),
+    },
+    {
+      id: 'present',
+      title: isPresenting ? 'Exit Presentation Mode' : 'Enter Presentation Mode',
+      subtitle: 'Present Named Frames step-by-step with distraction-free slide controls',
+      keywords: 'present presentation slides frames deck keynote',
+      icon: '▶',
+      run: () => (ctx.togglePresentMode ? ctx.togglePresentMode() : clickEl('#btn-present')),
+    },
+    {
+      id: 'toggle-rail',
+      title: 'Toggle Outline / Blueprint Rail',
+      subtitle: 'Show or collapse the left Frame Outline & Mermaid Blueprint sidebar',
+      keywords: 'rail sidebar outline blueprint frames mermaid collapse toggle',
+      icon: '◧',
+      shortcut: '[',
+      run: () => (ctx.toggleRail ? ctx.toggleRail() : clickEl('#btn-toggle-rail')),
+    },
+    {
+      id: 'reviews-drawer',
+      title: 'Open Review Threads',
+      subtitle: 'Inspect Open / Resolved spatial review pins and reply to RFC threads',
+      keywords: 'reviews threads comments drawer inbox pins rfc',
+      icon: '✎',
+      run: () =>
+        ctx.openReviewsDrawer
+          ? ctx.openReviewsDrawer()
+          : clickEl('#lens-switcher [data-lens="reviews"]'),
+    },
+    {
+      id: 'mark-diff-seen',
+      title: 'Mark Updates Seen',
+      subtitle:
+        unseenCount !== null && unseenCount > 0
+          ? `Clear ${unseenCount} unseen change highlight${unseenCount === 1 ? '' : 's'} from /v1/x/changes`
+          : 'Acknowledge recent collaborator updates and clear amber highlights',
+      keywords: 'diff digest updates seen clear away notifications',
+      icon: '✦',
+      disabled: unseenCount === 0,
+      run: () => (ctx.markDiffSeen ? ctx.markDiffSeen() : clickEl('#btn-diff-clear')),
+    },
+  ];
+}
+
 export function createCommandPalette(ctx) {
   const backdrop = document.getElementById('palette-backdrop');
   const input = document.getElementById('palette-input');
@@ -70,32 +218,71 @@ export function createCommandPalette(ctx) {
   let flatItems = [];
   let activeIndex = 0;
 
+  function collectCommands() {
+    const custom = typeof ctx.getCommands === 'function' ? ctx.getCommands() : [];
+    const merged = [];
+    const seenIds = new Set();
+
+    for (const cmd of custom) {
+      if (!cmd) continue;
+      if (cmd.id) seenIds.add(cmd.id);
+      merged.push(cmd);
+    }
+    for (const builtin of buildBuiltinPrismCommands(ctx)) {
+      if (!seenIds.has(builtin.id)) {
+        seenIds.add(builtin.id);
+        merged.push(builtin);
+      }
+    }
+    return merged;
+  }
+
   function buildResults(query) {
     const q = query.trim().toLowerCase();
     const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
     const matchesTokens = (haystack) => tokens.every((tok) => haystack.includes(tok));
 
     const allElements = ctx.getElements();
+    const elementById = new Map();
+    for (const el of allElements) {
+      if (!el) continue;
+      if (el.element_id) elementById.set(String(el.element_id), el);
+      if (el.tile_key && el.range_key) {
+        elementById.set(`${el.tile_key}\0${el.range_key}`, el);
+      }
+    }
+
     const frames = [];
+    const pins = [];
     const elements = [];
+    let pinSeq = 0;
 
     for (const item of allElements) {
       const meta = ctx.getMeta(item);
-      const hay = extractSearchText(item, meta);
+      const isPin = isPinElement(item, meta);
+      const assignedNum = isPin ? (meta?.pin_number ?? ++pinSeq) : null;
+      const hay = extractSearchText(item, meta, elementById);
       if (tokens.length > 0 && !matchesTokens(hay)) continue;
 
       if (ctx.isFrame(item)) {
         frames.push({ item, meta });
+      } else if (isPin) {
+        pins.push({ item, meta, pinNum: assignedNum });
       } else {
         elements.push({ item, meta });
       }
     }
 
-    // Sort frames alphabetically/newest, elements newest-first
     frames.sort((a, b) => (b.item.created_ms ?? 0) - (a.item.created_ms ?? 0));
+    pins.sort((a, b) => {
+      const aRes = isPinResolved(a.meta) ? 1 : 0;
+      const bRes = isPinResolved(b.meta) ? 1 : 0;
+      if (aRes !== bRes) return aRes - bRes;
+      return (b.item.created_ms ?? 0) - (a.item.created_ms ?? 0);
+    });
     elements.sort((a, b) => (b.item.created_ms ?? 0) - (a.item.created_ms ?? 0));
 
-    const commands = ctx.getCommands().filter((cmd) => {
+    const commands = collectCommands().filter((cmd) => {
       if (tokens.length === 0) return true;
       const hay = `${cmd.title} ${cmd.subtitle || ''} ${cmd.keywords || ''}`.toLowerCase();
       return matchesTokens(hay);
@@ -104,7 +291,7 @@ export function createCommandPalette(ctx) {
     const sections = [];
 
     if (frames.length > 0) {
-      const shownFrames = tokens.length === 0 ? frames.slice(0, 8) : frames.slice(0, 16);
+      const shownFrames = tokens.length === 0 ? frames.slice(0, 6) : frames.slice(0, 16);
       sections.push({
         label: `Frames (${frames.length})`,
         entries: shownFrames.map(({ item, meta }) => ({
@@ -121,6 +308,42 @@ export function createCommandPalette(ctx) {
             ctx.onSelectElement(item);
           },
         })),
+      });
+    }
+
+    if (pins.length > 0) {
+      const shownPins = tokens.length === 0 ? pins.slice(0, 6) : pins.slice(0, 16);
+      sections.push({
+        label: `Review Pins (${pins.length})`,
+        entries: shownPins.map(({ item, meta, pinNum }) => {
+          const resolved = isPinResolved(meta);
+          const targetTitle = resolveTargetCardTitle(meta, elementById);
+          const replyCount = Array.isArray(meta?.replies) ? meta.replies.length : 0;
+          const author = item.author_label || ctx.shortKey(item.created_by);
+          const subParts = [];
+          if (targetTitle) subParts.push(`on ${targetTitle}`);
+          if (replyCount > 0) subParts.push(`${replyCount} ${replyCount === 1 ? 'reply' : 'replies'}`);
+          subParts.push(author);
+
+          return {
+            type: 'pin',
+            item,
+            meta,
+            title: `#${pinNum} · ${elementPrimaryLabel(item, meta)}`,
+            subtitle: subParts.join(' · '),
+            accent: resolved ? '#10b981' : meta?.color || '#8b5cf6',
+            badge: 'pin',
+            rightText: resolved ? 'Resolved' : 'Open',
+            run: () => {
+              close();
+              if (typeof ctx.onSelectPin === 'function') {
+                ctx.onSelectPin(item);
+              } else {
+                ctx.onSelectElement(item);
+              }
+            },
+          };
+        }),
       });
     }
 
@@ -278,7 +501,7 @@ export function createCommandPalette(ctx) {
     if (flatItems.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'palette-empty';
-      empty.textContent = `No frames, elements, or commands match "${input.value.trim()}".`;
+      empty.textContent = `No frames, review pins, elements, or commands match "${input.value.trim()}".`;
       listEl.appendChild(empty);
     }
 

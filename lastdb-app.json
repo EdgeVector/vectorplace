@@ -1,6 +1,6 @@
 {
   "app_id": "vectorplace",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "audience": "public",
   "metadata": {
     "display_name": "VectorPlace",

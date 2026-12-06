@@ -1,12 +1,13 @@
-import { buildCardElement, buildFrameElement } from './blocks.ts';
+import { randomBytes } from 'node:crypto';
+import { buildArrowElement, buildCardElement, buildFrameElement } from './blocks.ts';
 import {
   MAX_ELEMENT_SPAN,
   MAX_FRAME_SPAN,
   MAX_LABEL_LEN,
   MAX_TITLE_LEN,
   type CardStatus,
-  type LinePrimitive,
   type NewElementInput,
+  type PortSide,
   type VectorPrimitive,
 } from './model.ts';
 
@@ -51,6 +52,7 @@ interface ParsedEdge {
 
 interface PositionedNode {
   node: ParsedNode;
+  elementId: string;
   layer: number;
   slot: number;
   x: number;
@@ -794,113 +796,6 @@ function truncateEdgeLabel(label: string, maxChars: number): string {
   return `${clean.slice(0, maxChars - 1).trimEnd()}…`;
 }
 
-function makeArrowElement(params: {
-  x1: number;
-  y1: number;
-  x2: number;
-  y2: number;
-  stroke: string;
-  sw: number;
-  arrow: boolean;
-  dashed: boolean;
-  label?: string;
-  title: string;
-  authorLabel?: string;
-}): NewElementInput {
-  const { x1, y1, x2, y2, stroke, sw, arrow, dashed, label, title, authorLabel } = params;
-  const pad = 16;
-
-  let labelText = '';
-  let pillW = 0;
-  const pillH = 20;
-  const mx = (x1 + x2) / 2;
-  const my = (y1 + y2) / 2;
-
-  if (label) {
-    labelText = truncateEdgeLabel(label, 28);
-    pillW = Math.round(labelText.length * 6.8 + 16);
-  }
-
-  const minX = Math.floor(
-    labelText ? Math.min(x1 - pad, x2 - pad, mx - pillW / 2 - 4) : Math.min(x1 - pad, x2 - pad),
-  );
-  const minY = Math.floor(
-    labelText ? Math.min(y1 - pad, y2 - pad, my - pillH / 2 - 4) : Math.min(y1 - pad, y2 - pad),
-  );
-  const maxX = Math.ceil(
-    labelText ? Math.max(x1 + pad, x2 + pad, mx + pillW / 2 + 4) : Math.max(x1 + pad, x2 + pad),
-  );
-  const maxY = Math.ceil(
-    labelText ? Math.max(y1 + pad, y2 + pad, my + pillH / 2 + 4) : Math.max(y1 + pad, y2 + pad),
-  );
-
-  const boundsWidth = Math.min(MAX_ELEMENT_SPAN, Math.max(24, maxX - minX));
-  const boundsHeight = Math.min(MAX_ELEMENT_SPAN, Math.max(24, maxY - minY));
-
-  const lx1 = Math.round((x1 - minX) * 100) / 100;
-  const ly1 = Math.round((y1 - minY) * 100) / 100;
-  const lx2 = Math.round((x2 - minX) * 100) / 100;
-  const ly2 = Math.round((y2 - minY) * 100) / 100;
-
-  const linePrim: LinePrimitive = {
-    t: 'line',
-    x1: lx1,
-    y1: ly1,
-    x2: lx2,
-    y2: ly2,
-    stroke,
-    sw,
-    op: 0.92,
-    arrow,
-    ...(dashed ? { dashed: true } : {}),
-  };
-
-  const primitives: VectorPrimitive[] = [linePrim];
-
-  if (labelText) {
-    const lmx = Math.round((mx - minX) * 100) / 100;
-    const lmy = Math.round((my - minY) * 100) / 100;
-    const pillX = Math.round((lmx - pillW / 2) * 100) / 100;
-    const pillY = Math.round((lmy - pillH / 2) * 100) / 100;
-    const textX = Math.round((lmx - (labelText.length * 6.8) / 2) * 100) / 100;
-
-    primitives.push(
-      {
-        t: 'rect',
-        x: pillX,
-        y: pillY,
-        w: pillW,
-        h: pillH,
-        rx: 10,
-        stroke: `${stroke}88`,
-        fill: '#0f172ae8',
-        sw: 1,
-        op: 1,
-      },
-      {
-        t: 'text',
-        x: textX,
-        y: Math.round((lmy + 4) * 100) / 100,
-        text: labelText,
-        color: '#e2e8f0',
-        size: 11,
-        mono: true,
-      },
-    );
-  }
-
-  return {
-    element_kind: 'diagram',
-    element_title: title.slice(0, MAX_TITLE_LEN),
-    bounds_left: minX,
-    bounds_top: minY,
-    bounds_width: boundsWidth,
-    bounds_height: boundsHeight,
-    primitives,
-    ...(authorLabel ? { author_label: authorLabel } : {}),
-  };
-}
-
 function makeSelfLoopElement(params: {
   node: PositionedNode;
   stroke: string;
@@ -922,6 +817,17 @@ function makeSelfLoopElement(params: {
   const boundsHeight = Math.min(MAX_ELEMENT_SPAN, loopH + 24);
 
   const primitives: VectorPrimitive[] = [
+    {
+      t: 'meta',
+      block: 'arrow',
+      from_id: node.elementId,
+      from_port: 'top',
+      to_id: node.elementId,
+      to_port: 'right',
+      ...(label ? { label: label.replace(/\s+/g, ' ').trim().slice(0, 64) } : {}),
+      color: stroke,
+      ...(dashed ? { dashed: true } : {}),
+    },
     {
       t: 'path',
       d: `M 14 ${loopH} C 14 8 ${loopW + 10} 8 ${loopW + 10} ${loopH - 12}`,
@@ -1015,29 +921,39 @@ function buildEdgeElements(
   let sy = 0;
   let tx = 0;
   let ty = 0;
+  let fromPort: PortSide = 'right';
+  let toPort: PortSide = 'left';
   const gap = 3;
 
   if (direction === 'LR') {
     if (dst.layer > src.layer) {
       // Forward LR: right-center -> left-center.
+      fromPort = 'right';
+      toPort = 'left';
       sx = src.x + src.w + gap;
       sy = src.y + src.h / 2 + perpOffset;
       tx = dst.x - gap;
       ty = dst.y + dst.h / 2 + perpOffset;
     } else if (dst.layer < src.layer) {
       // Backward cycle edge LR: left-center -> right-center.
+      fromPort = 'left';
+      toPort = 'right';
       sx = src.x - gap;
       sy = src.y + src.h / 2 + perpOffset;
       tx = dst.x + dst.w + gap;
       ty = dst.y + dst.h / 2 + perpOffset;
     } else if (dst.y >= src.y) {
       // Same layer downward: bottom-center -> top-center.
+      fromPort = 'bottom';
+      toPort = 'top';
       sx = src.x + src.w / 2 + perpOffset;
       sy = src.y + src.h + gap;
       tx = dst.x + dst.w / 2 + perpOffset;
       ty = dst.y - gap;
     } else {
       // Same layer upward: top-center -> bottom-center.
+      fromPort = 'top';
+      toPort = 'bottom';
       sx = src.x + src.w / 2 + perpOffset;
       sy = src.y - gap;
       tx = dst.x + dst.w / 2 + perpOffset;
@@ -1046,24 +962,32 @@ function buildEdgeElements(
   } else {
     if (dst.layer > src.layer) {
       // Forward TD: bottom-center -> top-center.
+      fromPort = 'bottom';
+      toPort = 'top';
       sx = src.x + src.w / 2 + perpOffset;
       sy = src.y + src.h + gap;
       tx = dst.x + dst.w / 2 + perpOffset;
       ty = dst.y - gap;
     } else if (dst.layer < src.layer) {
       // Backward cycle edge TD: top-center -> bottom-center.
+      fromPort = 'top';
+      toPort = 'bottom';
       sx = src.x + src.w / 2 + perpOffset;
       sy = src.y - gap;
       tx = dst.x + dst.w / 2 + perpOffset;
       ty = dst.y + dst.h + gap;
     } else if (dst.x >= src.x) {
       // Same layer rightward: right-center -> left-center.
+      fromPort = 'right';
+      toPort = 'left';
       sx = src.x + src.w + gap;
       sy = src.y + src.h / 2 + perpOffset;
       tx = dst.x - gap;
       ty = dst.y + dst.h / 2 + perpOffset;
     } else {
       // Same layer leftward: left-center -> right-center.
+      fromPort = 'left';
+      toPort = 'right';
       sx = src.x - gap;
       sy = src.y + src.h / 2 + perpOffset;
       tx = dst.x + dst.w + gap;
@@ -1071,39 +995,28 @@ function buildEdgeElements(
     }
   }
 
-  // Keep every arrow segment cleanly within MAX_ELEMENT_SPAN (512px) by splitting long spans.
-  const maxSegmentSpan = 430;
-  const span = Math.max(Math.abs(tx - sx), Math.abs(ty - sy));
-  const segments = Math.max(1, Math.ceil(span / maxSegmentSpan));
-  const labelSegmentIdx = Math.floor(segments / 2);
-
-  const elements: NewElementInput[] = [];
-  for (let i = 0; i < segments; i++) {
-    const t0 = i / segments;
-    const t1 = (i + 1) / segments;
-    const segX1 = sx + (tx - sx) * t0;
-    const segY1 = sy + (ty - sy) * t0;
-    const segX2 = sx + (tx - sx) * t1;
-    const segY2 = sy + (ty - sy) * t1;
-
-    elements.push(
-      makeArrowElement({
-        x1: segX1,
-        y1: segY1,
-        x2: segX2,
-        y2: segY2,
-        stroke,
-        sw,
-        arrow: i === segments - 1 ? edge.arrow : false,
-        dashed: edge.dashed,
-        label: i === labelSegmentIdx ? edge.label : undefined,
-        title,
-        authorLabel,
-      }),
-    );
-  }
-
-  return elements;
+  // Emit one single bound connector per edge (buildArrowElement clamps fallback line
+  // coordinates cleanly inside MAX_ELEMENT_SPAN while live clients route dynamically
+  // via from_id/from_port -> to_id/to_port).
+  return [
+    buildArrowElement({
+      x1: sx,
+      y1: sy,
+      x2: tx,
+      y2: ty,
+      from_id: src.elementId,
+      from_port: fromPort,
+      to_id: dst.elementId,
+      to_port: toPort,
+      label: edge.label,
+      color: stroke,
+      dashed: edge.dashed,
+      sw,
+      arrow: edge.arrow,
+      title,
+      author_label: authorLabel,
+    }),
+  ];
 }
 
 export function parseAndLayoutMermaid(
@@ -1179,6 +1092,8 @@ export function parseAndLayoutMermaid(
 
   const positioned = new Map<string, PositionedNode>();
   const cardElements: NewElementInput[] = [];
+  const runHex = randomBytes(4).toString('hex');
+  let cardIdx = 0;
 
   for (let lIdx = 0; lIdx < layers.length; lIdx++) {
     const layerNodes = layers[lIdx];
@@ -1190,12 +1105,23 @@ export function parseAndLayoutMermaid(
 
       for (let sIdx = 0; sIdx < count; sIdx++) {
         const node = layerNodes[sIdx];
+        const elementId = `mmd-${runHex}-${cardIdx++}`;
         const x = originX + padLeft + lIdx * stepX;
         const y = originY + padTop + offsetY + sIdx * stepY;
 
-        positioned.set(node.id, { node, layer: lIdx, slot: sIdx, x, y, w: cardW, h: cardH });
+        positioned.set(node.id, {
+          node,
+          elementId,
+          layer: lIdx,
+          slot: sIdx,
+          x,
+          y,
+          w: cardW,
+          h: cardH,
+        });
         cardElements.push(
           buildCardElement({
+            element_id: elementId,
             x,
             y,
             width: cardW,
@@ -1215,12 +1141,23 @@ export function parseAndLayoutMermaid(
 
       for (let sIdx = 0; sIdx < count; sIdx++) {
         const node = layerNodes[sIdx];
+        const elementId = `mmd-${runHex}-${cardIdx++}`;
         const x = originX + padLeft + offsetX + sIdx * stepX;
         const y = originY + padTop + lIdx * stepY;
 
-        positioned.set(node.id, { node, layer: lIdx, slot: sIdx, x, y, w: cardW, h: cardH });
+        positioned.set(node.id, {
+          node,
+          elementId,
+          layer: lIdx,
+          slot: sIdx,
+          x,
+          y,
+          w: cardW,
+          h: cardH,
+        });
         cardElements.push(
           buildCardElement({
+            element_id: elementId,
             x,
             y,
             width: cardW,

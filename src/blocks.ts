@@ -1,12 +1,25 @@
 import {
+  isPortSide,
+  MAX_ARROW_LABEL_LEN,
   MAX_ELEMENT_SPAN,
   MAX_FRAME_SPAN,
   MAX_LABEL_LEN,
+  MAX_METRIC_LEN,
+  MAX_PIN_REPLIES,
+  MAX_PIN_REPLY_LEN,
+  MAX_REACTION_COUNT,
+  MAX_REACTIONS_KEYS,
   MAX_TITLE_LEN,
+  sanitizeElementId,
+  sanitizePinReplies,
+  sanitizeReactions,
   type CardStatus,
   type ElementKind,
+  type LinePrimitive,
   type MetaPrimitive,
   type NewElementInput,
+  type PinReply,
+  type PortSide,
   type VectorPrimitive,
 } from './model.ts';
 
@@ -17,7 +30,9 @@ export interface StickyInput {
   title?: string;
   color?: string; // defaults to '#facc15'
   width?: number; // default 220, clamped 150..360
+  reactions?: Record<string, number>;
   author_label?: string;
+  element_id?: string;
 }
 
 export interface CardInput {
@@ -28,9 +43,12 @@ export interface CardInput {
   status?: CardStatus; // defaults to 'healthy'
   color?: string; // defaults to '#38bdf8'
   width?: number; // default 220, clamped 160..380
-  height?: number; // default 96, clamped 76..220
+  height?: number; // default 116 when metric is present, else 96, clamped 76..220
   node_id?: string;
+  metric?: string;
+  reactions?: Record<string, number>;
   author_label?: string;
+  element_id?: string;
 }
 
 export interface FrameInput {
@@ -40,7 +58,43 @@ export interface FrameInput {
   height: number; // clamped 180..MAX_FRAME_SPAN
   title: string;
   color?: string; // defaults to '#38bdf8'
+  reactions?: Record<string, number>;
   author_label?: string;
+  element_id?: string;
+}
+
+export interface PinInput {
+  x: number;
+  y: number;
+  body: string;
+  title?: string;
+  color?: string; // default '#8b5cf6'
+  target_id?: string;
+  rel_x?: number;
+  rel_y?: number;
+  resolved?: boolean;
+  replies?: PinReply[];
+  author_label?: string;
+  element_id?: string;
+}
+
+export interface ArrowInput {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  from_id?: string;
+  from_port?: PortSide;
+  to_id?: string;
+  to_port?: PortSide;
+  label?: string;
+  color?: string;
+  dashed?: boolean;
+  sw?: number;
+  arrow?: boolean;
+  title?: string;
+  author_label?: string;
+  element_id?: string;
 }
 
 const HEX3_RE = /^#([0-9a-fA-F]{3})$/;
@@ -180,10 +234,46 @@ function wrapText(text: string, maxChars: number, maxLines: number): string[] {
   return lines;
 }
 
+const CTRL_CHARS_RE = /[\u0000-\u001f\u007f]/g;
+const FORBIDDEN_REACTION_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 function cleanAuthor(author_label?: string): string | undefined {
   if (typeof author_label !== 'string') return undefined;
   const trimmed = author_label.trim().slice(0, MAX_LABEL_LEN);
   return trimmed || undefined;
+}
+
+function cleanSingleLine(raw: string | undefined, maxLen: number): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(CTRL_CHARS_RE, '').replace(/\s+/g, ' ').trim().slice(0, maxLen);
+}
+
+function cleanIdentifier(raw: string | undefined, maxLen = 64): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(CTRL_CHARS_RE, '').trim().slice(0, maxLen);
+}
+
+function applyReactionPatch(
+  existing: Record<string, number> | undefined,
+  patch: { reactions?: Record<string, number>; add_reaction?: string },
+): Record<string, number> | undefined {
+  const base =
+    patch.reactions !== undefined
+      ? (sanitizeReactions(patch.reactions) ?? {})
+      : { ...(sanitizeReactions(existing) ?? {}) };
+
+  if (typeof patch.add_reaction === 'string') {
+    const badge = patch.add_reaction.replace(CTRL_CHARS_RE, '').trim().slice(0, 16);
+    if (badge && !FORBIDDEN_REACTION_KEYS.has(badge)) {
+      if (Object.prototype.hasOwnProperty.call(base, badge)) {
+        base[badge] = Math.min(MAX_REACTION_COUNT, base[badge] + 1);
+      } else if (Object.keys(base).length < MAX_REACTIONS_KEYS) {
+        base[badge] = 1;
+      }
+    }
+  }
+
+  return Object.keys(base).length > 0 ? base : undefined;
 }
 
 export function buildStickyElement(input: StickyInput): NewElementInput {
@@ -192,6 +282,7 @@ export function buildStickyElement(input: StickyInput): NewElementInput {
   const title = typeof input.title === 'string' ? input.title.trim().slice(0, MAX_TITLE_LEN) : '';
   const body =
     typeof input.body === 'string' ? input.body.replace(/\r\n?/g, '\n').trim().slice(0, 1000) : '';
+  const reactions = sanitizeReactions(input.reactions);
 
   const charsPerLine = Math.max(16, Math.floor((w - 32) / 7.1));
   const wrappedLines = body ? wrapText(body, charsPerLine, 8) : [];
@@ -213,6 +304,7 @@ export function buildStickyElement(input: StickyInput): NewElementInput {
     ...(title ? { title } : {}),
     ...(body ? { body } : {}),
     color,
+    ...(reactions ? { reactions } : {}),
   };
 
   const primitives: VectorPrimitive[] = [
@@ -311,8 +403,10 @@ export function buildStickyElement(input: StickyInput): NewElementInput {
   const firstLine = displayLines.find((l) => l.length > 0) ?? '';
   const elementTitle = (title || firstLine || 'Sticky Note').slice(0, MAX_TITLE_LEN);
   const author = cleanAuthor(input.author_label);
+  const elementId = sanitizeElementId(input.element_id);
 
   return {
+    ...(elementId ? { element_id: elementId } : {}),
     element_kind: 'sticky',
     element_title: elementTitle,
     bounds_left: safeCoord(input.x),
@@ -325,18 +419,21 @@ export function buildStickyElement(input: StickyInput): NewElementInput {
 }
 
 export function buildCardElement(input: CardInput): NewElementInput {
+  const metric = cleanSingleLine(input.metric, MAX_METRIC_LEN);
+  const defaultH = metric ? 116 : 96;
   const w = clamp(input.width, 160, 380, 220);
-  const h = clamp(input.height, 76, 220, 96);
+  const h = clamp(input.height, 76, 220, defaultH);
   const color = normalizeHex6(input.color, '#38bdf8');
   const status = normalizeStatus(input.status, 'healthy');
   const statusInfo = STATUS_STYLE[status];
+  const reactions = sanitizeReactions(input.reactions);
 
   const title =
     (typeof input.title === 'string' ? input.title.trim().slice(0, MAX_TITLE_LEN) : '') ||
     'Service';
   const subtitle =
     typeof input.subtitle === 'string' ? input.subtitle.trim().slice(0, MAX_TITLE_LEN) : '';
-  const nodeId = typeof input.node_id === 'string' ? input.node_id.trim().slice(0, 64) : '';
+  const nodeId = cleanIdentifier(input.node_id, 64);
 
   const meta: MetaPrimitive = {
     t: 'meta',
@@ -346,18 +443,20 @@ export function buildCardElement(input: CardInput): NewElementInput {
     status,
     color,
     ...(nodeId ? { node_id: nodeId } : {}),
+    ...(metric ? { metric } : {}),
+    ...(reactions ? { reactions } : {}),
   };
 
-  // Top-right status pill geometry.
-  const pillFontSize = 9.5;
-  const pillW = Math.round(8 + 7 + 6 + statusInfo.label.length * 6.0 + 8);
+  // Top-right status pill geometry (Prism editorial alignment).
+  const pillFontSize = 9;
+  const pillW = Math.round(8 + 6 + 6 + statusInfo.label.length * 5.7 + 8);
   const pillH = 18;
-  const pillX = Math.round((w - 14 - pillW) * 100) / 100;
-  const pillY = 18;
+  const pillX = Math.round((w - 12 - pillW) * 100) / 100;
+  const pillY = 12;
 
   const primitives: VectorPrimitive[] = [
     meta,
-    // Sleek dark card body with subtle colored stroke.
+    // Crisp dark slate editorial card container with subtle colored border.
     {
       t: 'rect',
       x: 0,
@@ -365,23 +464,34 @@ export function buildCardElement(input: CardInput): NewElementInput {
       w,
       h,
       rx: 12,
-      stroke: color,
+      stroke: withAlpha(color, '80'),
       fill: '#0f172a',
-      sw: 1.8,
-      op: 0.96,
+      sw: 1.5,
+      op: 0.98,
     },
-    // Top colored accent bar.
+    // Subtle left accent rail inset inside rounded corners.
     {
       t: 'rect',
-      x: 14,
-      y: 8,
-      w: w - 28,
-      h: 4,
+      x: 6,
+      y: 12,
+      w: 3.5,
+      h: Math.max(24, h - 24),
       rx: 2,
       stroke: 'none',
       fill: color,
       sw: 0,
       op: 0.95,
+    },
+    // Subtle top editorial highlight line.
+    {
+      t: 'line',
+      x1: 16,
+      y1: 1.2,
+      x2: w - 16,
+      y2: 1.2,
+      stroke: color,
+      sw: 1.2,
+      op: 0.45,
     },
     // Status pill backdrop.
     {
@@ -391,17 +501,17 @@ export function buildCardElement(input: CardInput): NewElementInput {
       w: pillW,
       h: pillH,
       rx: 9,
-      stroke: withAlpha(statusInfo.color, '66'),
-      fill: withAlpha(statusInfo.color, '1c'),
+      stroke: withAlpha(statusInfo.color, '55'),
+      fill: withAlpha(statusInfo.color, '1a'),
       sw: 1,
       op: 1,
     },
     // Live status dot.
     {
       t: 'circle',
-      cx: Math.round((pillX + 11) * 100) / 100,
+      cx: Math.round((pillX + 10) * 100) / 100,
       cy: pillY + 9,
-      r: 3.5,
+      r: 3,
       stroke: 'none',
       fill: statusInfo.color,
       sw: 0,
@@ -410,8 +520,8 @@ export function buildCardElement(input: CardInput): NewElementInput {
     // Status text.
     {
       t: 'text',
-      x: Math.round((pillX + 20) * 100) / 100,
-      y: pillY + 12.5,
+      x: Math.round((pillX + 18) * 100) / 100,
+      y: pillY + 12.2,
       text: statusInfo.label,
       color: statusInfo.color,
       size: pillFontSize,
@@ -422,64 +532,108 @@ export function buildCardElement(input: CardInput): NewElementInput {
   // Optional subtle node_id badge on top-left when space permits.
   if (nodeId) {
     const availLeftPx = pillX - 24;
-    const maxNodeChars = Math.floor(availLeftPx / 6.4);
+    const maxNodeChars = Math.floor(availLeftPx / 6.2);
     if (maxNodeChars >= 3) {
       primitives.push({
         t: 'text',
-        x: 16,
-        y: 31,
+        x: 18,
+        y: 24.5,
         text: truncateText(nodeId, Math.min(18, maxNodeChars)),
         color: withAlpha(color, 'cc'),
-        size: 10,
+        size: 9.5,
         mono: true,
       });
     }
   }
 
+  // Reserve clean bottom telemetry strip when metric is present.
+  const stripH = metric ? (h < 92 ? 22 : 28) : 0;
+  const ruleY = metric ? h - stripH : h;
+  const headerBottom = 32;
+  const bodyBottom = metric ? ruleY - 4 : h - 10;
+
   // Crisp bold title + monospace subtitle.
-  const maxTitleChars = Math.max(10, Math.floor((w - 32) / 8.8));
+  const maxTitleChars = Math.max(10, Math.floor((w - 32) / 8.5));
   const titleY = subtitle
-    ? Math.max(52, Math.min(h - 24, Math.round(36 + (h - 36) * 0.38)))
-    : Math.max(54, Math.round(36 + (h - 36) * 0.56));
+    ? Math.max(46, Math.min(bodyBottom - 16, Math.round(headerBottom + (bodyBottom - headerBottom) * 0.36)))
+    : Math.max(48, Math.min(bodyBottom - 4, Math.round(headerBottom + (bodyBottom - headerBottom) * 0.56)));
 
   primitives.push({
     t: 'text',
-    x: 16,
+    x: 18,
     y: titleY,
     text: truncateText(title, maxTitleChars),
     color: '#f8fafc',
-    size: 15,
+    size: 14.5,
     mono: false,
   });
 
-  if (subtitle) {
-    const subCharsPerLine = Math.max(12, Math.floor((w - 32) / 7.2));
-    const maxSubLines = Math.max(1, Math.min(4, Math.floor((h - titleY - 10) / 16)));
+  if (subtitle && titleY + 14 <= bodyBottom) {
+    const subCharsPerLine = Math.max(12, Math.floor((w - 32) / 7.0));
+    const maxSubLines = Math.max(1, Math.min(3, Math.floor((bodyBottom - titleY - 2) / 14)));
     const subLines =
       maxSubLines === 1
         ? [truncateText(subtitle, subCharsPerLine)]
         : wrapText(subtitle, subCharsPerLine, maxSubLines);
 
-    const subStartY = Math.min(h - 7, titleY + (h <= 80 ? 17 : 19));
+    const subStartY = Math.min(bodyBottom, titleY + (bodyBottom - titleY <= 18 ? 15 : 17));
     for (let i = 0; i < subLines.length; i++) {
       const line = subLines[i];
       if (!line) continue;
-      const y = subStartY + i * 15;
-      if (y > h - 6) break;
+      const y = subStartY + i * 14;
+      if (y > bodyBottom) break;
       primitives.push({
         t: 'text',
-        x: 16,
+        x: 18,
         y,
         text: line.slice(0, 140),
         color: '#94a3b8',
-        size: 11.5,
+        size: 11,
         mono: true,
       });
     }
   }
 
+  if (metric) {
+    const maxMetricChars = Math.max(10, Math.floor((w - 44) / 6.5));
+    const metricMidY = Math.round((ruleY + stripH * 0.52) * 100) / 100;
+    primitives.push(
+      {
+        t: 'line',
+        x1: 18,
+        y1: ruleY,
+        x2: w - 14,
+        y2: ruleY,
+        stroke: '#334155',
+        sw: 1,
+        op: 0.72,
+      },
+      {
+        t: 'circle',
+        cx: 22,
+        cy: metricMidY,
+        r: 2.5,
+        stroke: 'none',
+        fill: color,
+        sw: 0,
+        op: 0.9,
+      },
+      {
+        t: 'text',
+        x: 30,
+        y: Math.round((metricMidY + 3.5) * 100) / 100,
+        text: truncateText(metric, maxMetricChars),
+        color: '#cbd5e1',
+        size: 10.5,
+        mono: true,
+      },
+    );
+  }
+
   const author = cleanAuthor(input.author_label);
+  const elementId = sanitizeElementId(input.element_id);
   return {
+    ...(elementId ? { element_id: elementId } : {}),
     element_kind: 'card',
     element_title: title,
     bounds_left: safeCoord(input.x),
@@ -498,11 +652,14 @@ export function buildFrameElement(input: FrameInput): NewElementInput {
   const title =
     (typeof input.title === 'string' ? input.title.trim().slice(0, MAX_TITLE_LEN) : '') || 'Frame';
 
+  const reactions = sanitizeReactions(input.reactions);
+
   const meta: MetaPrimitive = {
     t: 'meta',
     block: 'frame',
     title,
     color,
+    ...(reactions ? { reactions } : {}),
   };
 
   const badgeX = 16;
@@ -564,13 +721,264 @@ export function buildFrameElement(input: FrameInput): NewElementInput {
   ];
 
   const author = cleanAuthor(input.author_label);
+  const elementId = sanitizeElementId(input.element_id);
   return {
+    ...(elementId ? { element_id: elementId } : {}),
     element_kind: 'frame',
     element_title: title,
     bounds_left: safeCoord(input.x),
     bounds_top: safeCoord(input.y),
     bounds_width: w,
     bounds_height: h,
+    primitives,
+    ...(author ? { author_label: author } : {}),
+  };
+}
+
+export function buildPinElement(input: PinInput): NewElementInput {
+  const color = normalizeHex6(input.color, '#8b5cf6');
+  const title = typeof input.title === 'string' ? input.title.trim().slice(0, MAX_TITLE_LEN) : '';
+  const body =
+    typeof input.body === 'string' ? input.body.replace(/\r\n?/g, '\n').trim().slice(0, 1000) : '';
+  const targetId = cleanIdentifier(input.target_id, 64);
+  const relX =
+    typeof input.rel_x === 'number' && Number.isFinite(input.rel_x)
+      ? clamp(input.rel_x, -10_000, 10_000, 0)
+      : undefined;
+  const relY =
+    typeof input.rel_y === 'number' && Number.isFinite(input.rel_y)
+      ? clamp(input.rel_y, -10_000, 10_000, 0)
+      : undefined;
+  const resolved = Boolean(input.resolved);
+  const replies = sanitizePinReplies(input.replies);
+
+  const meta: MetaPrimitive = {
+    t: 'meta',
+    block: 'pin',
+    ...(title ? { title } : {}),
+    ...(body ? { body } : {}),
+    color,
+    ...(targetId ? { target_id: targetId } : {}),
+    ...(relX !== undefined ? { rel_x: relX } : {}),
+    ...(relY !== undefined ? { rel_y: relY } : {}),
+    resolved,
+    replies,
+  };
+
+  const badgeFill = resolved ? '#22c55e' : color;
+  const primitives: VectorPrimitive[] = [
+    meta,
+    // Soft halo ring for spatial visibility on busy diagrams.
+    {
+      t: 'circle',
+      cx: 16,
+      cy: 16,
+      r: 14,
+      stroke: 'none',
+      fill: withAlpha(badgeFill, resolved ? '22' : '30'),
+      sw: 0,
+      op: 1,
+    },
+    // Main circular pin badge with high-contrast outer ring.
+    {
+      t: 'circle',
+      cx: 16,
+      cy: 16,
+      r: 11.5,
+      stroke: '#f8fafc',
+      fill: badgeFill,
+      sw: 2,
+      op: resolved ? 0.78 : 0.98,
+    },
+    resolved
+      ? {
+          t: 'path',
+          d: 'M 11.5 16.5 L 14.5 19.5 L 20.5 13',
+          stroke: '#f8fafc',
+          fill: 'none',
+          sw: 2.2,
+          op: 1,
+        }
+      : {
+          t: 'circle',
+          cx: 16,
+          cy: 16,
+          r: 3.5,
+          stroke: 'none',
+          fill: '#f8fafc',
+          sw: 0,
+          op: 0.96,
+        },
+  ];
+
+  const firstBodyLine = body.split('\n').find((l) => l.trim().length > 0)?.trim() ?? '';
+  const elementTitle = (title || firstBodyLine || 'Review Pin').slice(0, MAX_TITLE_LEN);
+  const author = cleanAuthor(input.author_label);
+  const elementId = sanitizeElementId(input.element_id);
+
+  return {
+    ...(elementId ? { element_id: elementId } : {}),
+    element_kind: 'pin',
+    element_title: elementTitle,
+    bounds_left: safeCoord(input.x),
+    bounds_top: safeCoord(input.y),
+    bounds_width: 32,
+    bounds_height: 32,
+    primitives,
+    ...(author ? { author_label: author } : {}),
+  };
+}
+
+export function buildArrowElement(input: ArrowInput): NewElementInput {
+  const x1 = safeCoord(input.x1);
+  const y1 = safeCoord(input.y1);
+  const x2 = safeCoord(input.x2);
+  const y2 = safeCoord(input.y2);
+  const color = normalizeHex6(input.color, '#60a5fa');
+  const sw = clamp(input.sw, 0.5, 32, 2.2);
+  const dashed = Boolean(input.dashed);
+  const showArrow = input.arrow !== undefined ? Boolean(input.arrow) : true;
+  const label = cleanSingleLine(input.label, MAX_ARROW_LABEL_LEN);
+  const fromId = cleanIdentifier(input.from_id, 64);
+  const toId = cleanIdentifier(input.to_id, 64);
+  const fromPort =
+    typeof input.from_port === 'string' && isPortSide(input.from_port)
+      ? input.from_port
+      : undefined;
+  const toPort =
+    typeof input.to_port === 'string' && isPortSide(input.to_port) ? input.to_port : undefined;
+
+  const pad = 16;
+  // Leave 2px rounding headroom so floor/ceil bounds always stay <= MAX_ELEMENT_SPAN (512).
+  const maxDelta = MAX_ELEMENT_SPAN - pad * 2 - 2;
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  let fx1 = x1;
+  let fy1 = y1;
+  let fx2 = x2;
+  let fy2 = y2;
+
+  if (Math.abs(dx) > maxDelta || Math.abs(dy) > maxDelta) {
+    const scale = Math.min(
+      Math.abs(dx) > maxDelta ? maxDelta / Math.abs(dx) : 1,
+      Math.abs(dy) > maxDelta ? maxDelta / Math.abs(dy) : 1,
+    );
+    const midX = (x1 + x2) / 2;
+    const midY = (y1 + y2) / 2;
+    fx1 = midX - (dx * scale) / 2;
+    fy1 = midY - (dy * scale) / 2;
+    fx2 = midX + (dx * scale) / 2;
+    fy2 = midY + (dy * scale) / 2;
+  }
+
+  const displayLabel = label ? truncateText(label, 28) : '';
+  const pillW = displayLabel
+    ? Math.min(MAX_ELEMENT_SPAN - 16, Math.round(displayLabel.length * 6.8 + 16))
+    : 0;
+  const pillH = 20;
+  const mx = (fx1 + fx2) / 2;
+  const my = (fy1 + fy2) / 2;
+
+  const minX = Math.floor(
+    displayLabel ? Math.min(fx1 - pad, fx2 - pad, mx - pillW / 2 - 4) : Math.min(fx1 - pad, fx2 - pad),
+  );
+  const minY = Math.floor(
+    displayLabel ? Math.min(fy1 - pad, fy2 - pad, my - pillH / 2 - 4) : Math.min(fy1 - pad, fy2 - pad),
+  );
+  const maxX = Math.ceil(
+    displayLabel ? Math.max(fx1 + pad, fx2 + pad, mx + pillW / 2 + 4) : Math.max(fx1 + pad, fx2 + pad),
+  );
+  const maxY = Math.ceil(
+    displayLabel ? Math.max(fy1 + pad, fy2 + pad, my + pillH / 2 + 4) : Math.max(fy1 + pad, fy2 + pad),
+  );
+
+  const boundsWidth = clamp(maxX - minX, 24, MAX_ELEMENT_SPAN, 48);
+  const boundsHeight = clamp(maxY - minY, 24, MAX_ELEMENT_SPAN, 48);
+
+  const lx1 = Math.round((fx1 - minX) * 100) / 100;
+  const ly1 = Math.round((fy1 - minY) * 100) / 100;
+  const lx2 = Math.round((fx2 - minX) * 100) / 100;
+  const ly2 = Math.round((fy2 - minY) * 100) / 100;
+
+  const meta: MetaPrimitive = {
+    t: 'meta',
+    block: 'arrow',
+    ...(fromId ? { from_id: fromId } : {}),
+    ...(fromPort ? { from_port: fromPort } : {}),
+    ...(toId ? { to_id: toId } : {}),
+    ...(toPort ? { to_port: toPort } : {}),
+    ...(label ? { label } : {}),
+    color,
+    ...(dashed ? { dashed: true } : {}),
+  };
+
+  const linePrim: LinePrimitive = {
+    t: 'line',
+    x1: lx1,
+    y1: ly1,
+    x2: lx2,
+    y2: ly2,
+    stroke: color,
+    sw,
+    op: 0.92,
+    arrow: showArrow,
+    ...(dashed ? { dashed: true } : {}),
+  };
+
+  const primitives: VectorPrimitive[] = [meta, linePrim];
+
+  if (displayLabel) {
+    const lmx = Math.round((mx - minX) * 100) / 100;
+    const lmy = Math.round((my - minY) * 100) / 100;
+    const pillX = Math.round((lmx - pillW / 2) * 100) / 100;
+    const pillY = Math.round((lmy - pillH / 2) * 100) / 100;
+    const textX = Math.round((lmx - (displayLabel.length * 6.8) / 2) * 100) / 100;
+
+    primitives.push(
+      {
+        t: 'rect',
+        x: pillX,
+        y: pillY,
+        w: pillW,
+        h: pillH,
+        rx: 10,
+        stroke: withAlpha(color, '88'),
+        fill: '#0f172ae8',
+        sw: 1,
+        op: 1,
+      },
+      {
+        t: 'text',
+        x: textX,
+        y: Math.round((lmy + 4) * 100) / 100,
+        text: displayLabel,
+        color: '#e2e8f0',
+        size: 11,
+        mono: true,
+      },
+    );
+  }
+
+  const fallbackTitle =
+    fromId && toId
+      ? label
+        ? `${fromId} → ${toId}: ${label}`
+        : `${fromId} → ${toId}`
+      : label || 'Connector';
+  const elementTitle = (
+    typeof input.title === 'string' && input.title.trim() ? input.title.trim() : fallbackTitle
+  ).slice(0, MAX_TITLE_LEN);
+  const author = cleanAuthor(input.author_label);
+  const elementId = sanitizeElementId(input.element_id);
+
+  return {
+    ...(elementId ? { element_id: elementId } : {}),
+    element_kind: 'diagram',
+    element_title: elementTitle,
+    bounds_left: minX,
+    bounds_top: minY,
+    bounds_width: boundsWidth,
+    bounds_height: boundsHeight,
     primitives,
     ...(author ? { author_label: author } : {}),
   };
@@ -616,6 +1024,20 @@ export function updateBlockPrimitives(
     status?: CardStatus;
     color?: string;
     text?: string;
+    metric?: string;
+    reactions?: Record<string, number>;
+    add_reaction?: string;
+    resolved?: boolean;
+    add_reply?: { author: string; key?: string; text: string };
+    from_id?: string;
+    from_port?: PortSide;
+    to_id?: string;
+    to_port?: PortSide;
+    label?: string;
+    dashed?: boolean;
+    target_id?: string;
+    rel_x?: number;
+    rel_y?: number;
   },
 ): {
   primitives: VectorPrimitive[];
@@ -637,6 +1059,7 @@ export function updateBlockPrimitives(
       patch.color !== undefined
         ? patch.color
         : (meta?.color ?? fallbackColorFromPrimitives(existingPrimitives, '#facc15'));
+    const reactions = applyReactionPatch(meta?.reactions, patch);
 
     const built = buildStickyElement({
       x: 0,
@@ -645,6 +1068,7 @@ export function updateBlockPrimitives(
       title,
       body,
       color,
+      reactions,
     });
     return {
       primitives: built.primitives,
@@ -667,17 +1091,30 @@ export function updateBlockPrimitives(
       patch.color !== undefined
         ? patch.color
         : (meta?.color ?? fallbackColorFromPrimitives(existingPrimitives, '#38bdf8'));
+    const hadMetric = Boolean(meta?.metric);
+    const nextMetric = patch.metric !== undefined ? patch.metric : meta?.metric;
+    const hasMetric = Boolean(typeof nextMetric === 'string' && nextMetric.trim().length > 0);
+    const reactions = applyReactionPatch(meta?.reactions, patch);
+
+    let nextHeight = height;
+    if (!hadMetric && hasMetric && nextHeight < 116) {
+      nextHeight = 116;
+    } else if (hadMetric && !hasMetric && nextHeight === 116) {
+      nextHeight = 96;
+    }
 
     const built = buildCardElement({
       x: 0,
       y: 0,
       width,
-      height,
+      height: nextHeight,
       title,
       subtitle,
       status,
       color,
       node_id: meta?.node_id,
+      metric: nextMetric,
+      reactions,
     });
     return {
       primitives: built.primitives,
@@ -698,6 +1135,7 @@ export function updateBlockPrimitives(
       patch.color !== undefined
         ? patch.color
         : (meta?.color ?? fallbackColorFromPrimitives(existingPrimitives, '#38bdf8'));
+    const reactions = applyReactionPatch(meta?.reactions, patch);
 
     const built = buildFrameElement({
       x: 0,
@@ -706,12 +1144,217 @@ export function updateBlockPrimitives(
       height,
       title,
       color,
+      reactions,
     });
     return {
       primitives: built.primitives,
       element_title: built.element_title,
       bounds_width: built.bounds_width,
       bounds_height: built.bounds_height,
+    };
+  }
+
+  if (kind === 'pin' || meta?.block === 'pin') {
+    const title = patch.title !== undefined ? patch.title : meta?.title;
+    const body =
+      patch.body !== undefined
+        ? patch.body
+        : patch.text !== undefined
+          ? patch.text
+          : (meta?.body ?? '');
+    const color = patch.color !== undefined ? patch.color : (meta?.color ?? '#8b5cf6');
+    const unanchoring =
+      patch.target_id !== undefined && cleanIdentifier(patch.target_id, 64).length === 0;
+    const target_id =
+      patch.target_id !== undefined
+        ? cleanIdentifier(patch.target_id, 64) || undefined
+        : meta?.target_id;
+    const rel_x =
+      patch.rel_x !== undefined ? patch.rel_x : unanchoring ? undefined : meta?.rel_x;
+    const rel_y =
+      patch.rel_y !== undefined ? patch.rel_y : unanchoring ? undefined : meta?.rel_y;
+    const resolved =
+      patch.resolved !== undefined ? Boolean(patch.resolved) : Boolean(meta?.resolved);
+
+    const replies = sanitizePinReplies(meta?.replies);
+    if (patch.add_reply && typeof patch.add_reply.text === 'string') {
+      const replyText = patch.add_reply.text
+        .replace(/\r\n?/g, '\n')
+        .trim()
+        .slice(0, MAX_PIN_REPLY_LEN);
+      if (replyText) {
+        const replyAuthor =
+          (typeof patch.add_reply.author === 'string'
+            ? patch.add_reply.author.replace(CTRL_CHARS_RE, '').trim().slice(0, MAX_LABEL_LEN)
+            : '') || 'Anonymous';
+        const replyKey = cleanIdentifier(patch.add_reply.key, 64);
+        replies.push({
+          author: replyAuthor,
+          ...(replyKey ? { key: replyKey } : {}),
+          text: replyText,
+          at_ms: Date.now(),
+        });
+      }
+    }
+    const cappedReplies =
+      replies.length > MAX_PIN_REPLIES ? replies.slice(replies.length - MAX_PIN_REPLIES) : replies;
+
+    const built = buildPinElement({
+      x: 0,
+      y: 0,
+      title,
+      body,
+      color,
+      target_id,
+      rel_x,
+      rel_y,
+      resolved,
+      replies: cappedReplies,
+    });
+    return {
+      primitives: built.primitives,
+      element_title: built.element_title,
+      bounds_width: built.bounds_width,
+      bounds_height: built.bounds_height,
+    };
+  }
+
+  const isArrowPatch =
+    meta?.block === 'arrow' ||
+    (kind === 'diagram' &&
+      (patch.from_id !== undefined ||
+        patch.from_port !== undefined ||
+        patch.to_id !== undefined ||
+        patch.to_port !== undefined ||
+        patch.label !== undefined ||
+        patch.dashed !== undefined));
+
+  if (isArrowPatch) {
+    const existingLine = existingPrimitives.find((p): p is LinePrimitive => p.t === 'line');
+    const existingPath = existingPrimitives.find((p) => p.t === 'path');
+    const nextW = clamp(width, 24, MAX_ELEMENT_SPAN, 120);
+    const nextH = clamp(height, 24, MAX_ELEMENT_SPAN, 48);
+
+    const color =
+      patch.color !== undefined
+        ? normalizeHex6(patch.color, meta?.color ?? '#60a5fa')
+        : (meta?.color ?? fallbackColorFromPrimitives(existingPrimitives, '#60a5fa'));
+    const fromId =
+      patch.from_id !== undefined ? cleanIdentifier(patch.from_id, 64) || undefined : meta?.from_id;
+    const toId =
+      patch.to_id !== undefined ? cleanIdentifier(patch.to_id, 64) || undefined : meta?.to_id;
+    const fromPort =
+      patch.from_port !== undefined
+        ? isPortSide(patch.from_port)
+          ? patch.from_port
+          : undefined
+        : meta?.from_port;
+    const toPort =
+      patch.to_port !== undefined
+        ? isPortSide(patch.to_port)
+          ? patch.to_port
+          : undefined
+        : meta?.to_port;
+    const label =
+      patch.label !== undefined
+        ? cleanSingleLine(patch.label, MAX_ARROW_LABEL_LEN)
+        : patch.text !== undefined
+          ? cleanSingleLine(patch.text, MAX_ARROW_LABEL_LEN)
+          : (meta?.label ?? '');
+    const dashed =
+      patch.dashed !== undefined ? Boolean(patch.dashed) : Boolean(meta?.dashed ?? existingLine?.dashed);
+
+    const nextMeta: MetaPrimitive = {
+      t: 'meta',
+      block: 'arrow',
+      ...(fromId ? { from_id: fromId } : {}),
+      ...(fromPort ? { from_port: fromPort } : {}),
+      ...(toId ? { to_id: toId } : {}),
+      ...(toPort ? { to_port: toPort } : {}),
+      ...(label ? { label } : {}),
+      color,
+      ...(dashed ? { dashed: true } : {}),
+    };
+
+    const lx1 = existingLine ? existingLine.x1 : 16;
+    const ly1 = existingLine ? existingLine.y1 : Math.round((nextH / 2) * 100) / 100;
+    const lx2 = existingLine ? existingLine.x2 : Math.max(32, nextW - 16);
+    const ly2 = existingLine ? existingLine.y2 : Math.round((nextH / 2) * 100) / 100;
+
+    const linePrim: LinePrimitive = {
+      t: 'line',
+      x1: lx1,
+      y1: ly1,
+      x2: lx2,
+      y2: ly2,
+      stroke: color,
+      sw: existingLine?.sw ?? 2.2,
+      op: existingLine?.op ?? 0.92,
+      arrow: existingLine?.arrow !== undefined ? existingLine.arrow : true,
+      ...(dashed ? { dashed: true } : {}),
+    };
+
+    const primitives: VectorPrimitive[] = [nextMeta];
+    if (existingPath && existingPath.t === 'path') {
+      primitives.push({ ...existingPath, stroke: color });
+    }
+    primitives.push(linePrim);
+
+    let outW = nextW;
+    let outH = nextH;
+    const displayLabel = label ? truncateText(label, 28) : '';
+    if (displayLabel) {
+      const pillW = Math.min(MAX_ELEMENT_SPAN - 16, Math.round(displayLabel.length * 6.8 + 16));
+      const pillH = 20;
+      outW = clamp(Math.max(outW, pillW + 8), 24, MAX_ELEMENT_SPAN, outW);
+      outH = clamp(Math.max(outH, pillH + 8), 24, MAX_ELEMENT_SPAN, outH);
+      const lmx = Math.round(((lx1 + lx2) / 2) * 100) / 100;
+      const lmy = Math.round(((ly1 + ly2) / 2) * 100) / 100;
+      const pillX = Math.round(Math.max(4, Math.min(outW - pillW - 4, lmx - pillW / 2)) * 100) / 100;
+      const pillY = Math.round(Math.max(4, Math.min(outH - pillH - 4, lmy - pillH / 2)) * 100) / 100;
+      const textX = Math.round((pillX + (pillW - displayLabel.length * 6.8) / 2) * 100) / 100;
+
+      primitives.push(
+        {
+          t: 'rect',
+          x: pillX,
+          y: pillY,
+          w: pillW,
+          h: pillH,
+          rx: 10,
+          stroke: withAlpha(color, '88'),
+          fill: '#0f172ae8',
+          sw: 1,
+          op: 1,
+        },
+        {
+          t: 'text',
+          x: textX,
+          y: Math.round((pillY + 14) * 100) / 100,
+          text: displayLabel,
+          color: '#e2e8f0',
+          size: 11,
+          mono: true,
+        },
+      );
+    }
+
+    const fallbackTitle =
+      fromId && toId
+        ? label
+          ? `${fromId} → ${toId}: ${label}`
+          : `${fromId} → ${toId}`
+        : label || undefined;
+    const nextTitle =
+      patch.title !== undefined
+        ? patch.title.trim().slice(0, MAX_TITLE_LEN)
+        : fallbackTitle?.slice(0, MAX_TITLE_LEN);
+
+    return {
+      primitives,
+      ...(nextTitle ? { element_title: nextTitle } : {}),
+      bounds_width: outW,
+      bounds_height: outH,
     };
   }
 

@@ -10,8 +10,24 @@ export const MAX_PRIMITIVES_COUNT = 200;
 export const MAX_TITLE_LEN = 120;
 export const MAX_LABEL_LEN = 48;
 
-export type ElementKind = 'sketch' | 'stamp' | 'diagram' | 'text' | 'sticky' | 'card' | 'frame';
+export type ElementKind =
+  | 'sketch'
+  | 'stamp'
+  | 'diagram'
+  | 'text'
+  | 'sticky'
+  | 'card'
+  | 'frame'
+  | 'pin';
 export type CardStatus = 'healthy' | 'warn' | 'degraded' | 'neutral';
+export type PortSide = 'top' | 'right' | 'bottom' | 'left';
+
+export interface PinReply {
+  author: string;
+  key?: string;
+  text: string;
+  at_ms: number;
+}
 
 const ALLOWED_ELEMENT_KINDS: readonly ElementKind[] = [
   'sketch',
@@ -21,9 +37,21 @@ const ALLOWED_ELEMENT_KINDS: readonly ElementKind[] = [
   'sticky',
   'card',
   'frame',
+  'pin',
 ];
 const ALLOWED_CARD_STATUSES: readonly CardStatus[] = ['healthy', 'warn', 'degraded', 'neutral'];
-const ALLOWED_META_BLOCKS = ['sticky', 'card', 'frame'] as const;
+const ALLOWED_META_BLOCKS = ['sticky', 'card', 'frame', 'arrow', 'pin'] as const;
+const ALLOWED_PORT_SIDES: readonly PortSide[] = ['top', 'right', 'bottom', 'left'];
+const ELEMENT_ID_RE = /^[A-Za-z0-9_-]{1,40}$/;
+const CTRL_CHARS_RE = /[\u0000-\u001f\u007f]/g;
+const FORBIDDEN_RECORD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export const MAX_METRIC_LEN = 64;
+export const MAX_ARROW_LABEL_LEN = 64;
+export const MAX_REACTIONS_KEYS = 8;
+export const MAX_REACTION_COUNT = 9999;
+export const MAX_PIN_REPLIES = 40;
+export const MAX_PIN_REPLY_LEN = 400;
 
 function isElementKind(value: string): value is ElementKind {
   return (ALLOWED_ELEMENT_KINDS as readonly string[]).includes(value);
@@ -35,6 +63,73 @@ function isCardStatus(value: string): value is CardStatus {
 
 function isMetaBlock(value: string): value is MetaPrimitive['block'] {
   return (ALLOWED_META_BLOCKS as readonly string[]).includes(value);
+}
+
+export function isPortSide(value: string): value is PortSide {
+  return (ALLOWED_PORT_SIDES as readonly string[]).includes(value);
+}
+
+export function sanitizeElementId(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || !ELEMENT_ID_RE.test(trimmed)) return undefined;
+  return trimmed;
+}
+
+function cleanSingleLine(value: unknown, maxLen: number): string {
+  if (typeof value !== 'string') return '';
+  return value.replace(CTRL_CHARS_RE, '').replace(/\s+/g, ' ').trim().slice(0, maxLen);
+}
+
+function cleanIdentifier(value: unknown, maxLen = 64): string {
+  if (typeof value !== 'string') return '';
+  return value.replace(CTRL_CHARS_RE, '').trim().slice(0, maxLen);
+}
+
+export function sanitizeReactions(raw: unknown): Record<string, number> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const entries = Object.entries(raw as Record<string, unknown>);
+  const out: Record<string, number> = {};
+  let count = 0;
+  for (const [rawKey, rawVal] of entries) {
+    if (count >= MAX_REACTIONS_KEYS) break;
+    const key = rawKey.replace(CTRL_CHARS_RE, '').trim().slice(0, 16);
+    if (!key || FORBIDDEN_RECORD_KEYS.has(key)) continue;
+    const num = typeof rawVal === 'number' ? rawVal : Number(rawVal);
+    if (!Number.isFinite(num)) continue;
+    out[key] = Math.floor(Math.min(MAX_REACTION_COUNT, Math.max(0, num)));
+    count++;
+  }
+  return count > 0 ? out : undefined;
+}
+
+export function sanitizePinReplies(raw: unknown): PinReply[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PinReply[] = [];
+  for (const item of raw) {
+    if (out.length >= MAX_PIN_REPLIES) break;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const text =
+      typeof rec.text === 'string'
+        ? rec.text.replace(/\r\n?/g, '\n').trim().slice(0, MAX_PIN_REPLY_LEN)
+        : '';
+    if (!text) continue;
+    const author =
+      (typeof rec.author === 'string'
+        ? rec.author.replace(CTRL_CHARS_RE, '').trim().slice(0, MAX_LABEL_LEN)
+        : '') || 'Anonymous';
+    const key = cleanIdentifier(rec.key, 64);
+    const rawAt = typeof rec.at_ms === 'number' ? rec.at_ms : Number(rec.at_ms);
+    const at_ms = Number.isFinite(rawAt) && rawAt >= 0 ? Math.floor(rawAt) : 0;
+    out.push({
+      author,
+      ...(key ? { key } : {}),
+      text,
+      at_ms,
+    });
+  }
+  return out;
 }
 
 export interface PathPrimitive {
@@ -95,13 +190,28 @@ export interface TextPrimitive {
 
 export interface MetaPrimitive {
   t: 'meta';
-  block: 'sticky' | 'card' | 'frame';
+  block: 'sticky' | 'card' | 'frame' | 'arrow' | 'pin';
   title?: string;
   subtitle?: string;
   body?: string;
   status?: CardStatus;
   color?: string;
   node_id?: string;
+  metric?: string; // live telemetry strip on Service Cards (<= 64 chars)
+  reactions?: Record<string, number>; // micro-reaction counts on Cards/Stickies e.g. { "🚀": 2, "✓": 1 } (max 8 keys)
+  // Bound connector fields (block: 'arrow')
+  from_id?: string; // target element_id or node_id
+  from_port?: PortSide;
+  to_id?: string;
+  to_port?: PortSide;
+  dashed?: boolean;
+  label?: string; // arrow label (<= 64 chars)
+  // Spatial Review Pin fields (block: 'pin')
+  target_id?: string; // optional anchored card element_id
+  rel_x?: number; // offset from anchored target bounds_left
+  rel_y?: number; // offset from anchored target bounds_top
+  resolved?: boolean;
+  replies?: PinReply[]; // max 40 replies, each text <= 400 chars
 }
 
 export type VectorPrimitive =
@@ -132,6 +242,7 @@ export interface CanvasElement {
 }
 
 export interface NewElementInput {
+  element_id?: string;
   element_kind: ElementKind;
   element_title?: string;
   bounds_left: number;
@@ -298,8 +409,64 @@ export function sanitizePrimitives(
         meta.color = color;
       }
       if (typeof obj.node_id === 'string') {
-        const nodeId = obj.node_id.trim().slice(0, 64);
+        const nodeId = cleanIdentifier(obj.node_id, 64);
         if (nodeId) meta.node_id = nodeId;
+      }
+      if (typeof obj.metric === 'string') {
+        const metric = cleanSingleLine(obj.metric, MAX_METRIC_LEN);
+        if (metric) meta.metric = metric;
+      }
+      if (obj.reactions !== undefined) {
+        const reactions = sanitizeReactions(obj.reactions);
+        if (reactions) meta.reactions = reactions;
+      }
+      if (typeof obj.from_id === 'string') {
+        const fromId = cleanIdentifier(obj.from_id, 64);
+        if (fromId) meta.from_id = fromId;
+      }
+      if (typeof obj.from_port === 'string') {
+        const port = obj.from_port.trim();
+        if (isPortSide(port)) meta.from_port = port;
+      }
+      if (typeof obj.to_id === 'string') {
+        const toId = cleanIdentifier(obj.to_id, 64);
+        if (toId) meta.to_id = toId;
+      }
+      if (typeof obj.to_port === 'string') {
+        const port = obj.to_port.trim();
+        if (isPortSide(port)) meta.to_port = port;
+      }
+      if (obj.dashed === true) {
+        meta.dashed = true;
+      }
+      if (typeof obj.label === 'string') {
+        const label = cleanSingleLine(obj.label, MAX_ARROW_LABEL_LEN);
+        if (label) meta.label = label;
+      }
+      if (typeof obj.target_id === 'string') {
+        const targetId = cleanIdentifier(obj.target_id, 64);
+        if (targetId) meta.target_id = targetId;
+      }
+      if (obj.rel_x !== undefined && obj.rel_x !== null && obj.rel_x !== '') {
+        const n = typeof obj.rel_x === 'number' ? obj.rel_x : Number(obj.rel_x);
+        if (Number.isFinite(n)) {
+          meta.rel_x = clampNum(n, -10_000, 10_000, 0);
+        }
+      }
+      if (obj.rel_y !== undefined && obj.rel_y !== null && obj.rel_y !== '') {
+        const n = typeof obj.rel_y === 'number' ? obj.rel_y : Number(obj.rel_y);
+        if (Number.isFinite(n)) {
+          meta.rel_y = clampNum(n, -10_000, 10_000, 0);
+        }
+      }
+      if (typeof obj.resolved === 'boolean') {
+        meta.resolved = obj.resolved;
+      }
+      if (Array.isArray(obj.replies)) {
+        const replies = sanitizePinReplies(obj.replies);
+        if (replies.length > 0 || blockRaw === 'pin') {
+          meta.replies = replies;
+        }
       }
       out.push(meta);
     } else {
@@ -319,6 +486,7 @@ export function sanitizePrimitives(
 }
 
 export function validateNewElement(input: NewElementInput): {
+  element_id?: string;
   element_kind: ElementKind;
   element_title: string;
   bounds_left: number;
@@ -329,6 +497,7 @@ export function validateNewElement(input: NewElementInput): {
   primitives_json: string;
   author_label: string;
 } {
+  const element_id = sanitizeElementId(input.element_id);
   const element_kind: ElementKind = isElementKind(String(input.element_kind))
     ? input.element_kind
     : 'sketch';
@@ -343,6 +512,7 @@ export function validateNewElement(input: NewElementInput): {
   const author_label = String(input.author_label ?? '').trim().slice(0, MAX_LABEL_LEN);
 
   return {
+    ...(element_id ? { element_id } : {}),
     element_kind,
     element_title,
     bounds_left,
@@ -403,7 +573,14 @@ export function parseElementRecord(rec: LastDbRecord): CanvasElement | null {
     return null;
   }
 
-  const element_id = String(f.element_id ?? range_key.split('#')[1] ?? range_key);
+  const rawElementId =
+    typeof f.element_id === 'string' && f.element_id.trim().length > 0
+      ? f.element_id.trim()
+      : String(range_key.split('#')[1] ?? range_key).trim();
+  const element_id =
+    sanitizeElementId(rawElementId) ??
+    (rawElementId.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) ||
+      String(range_key.split('#')[1] ?? range_key).slice(0, 40));
   const created_ms = Number(f.created_ms ?? 0) || 0;
   const byte_size = Buffer.byteLength(JSON.stringify(f), 'utf8');
 
