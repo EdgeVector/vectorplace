@@ -20,6 +20,7 @@ import {
   type ReadItem,
   type Transport,
   type WriteCreate,
+  type WriteDelete,
   type WriteItem,
 } from '@lastdb/app-sdk';
 import manifest from '../lastdb-app.json';
@@ -35,6 +36,7 @@ import {
   type CanvasElement,
   type CardStatus,
   type NewElementInput,
+  type PortSide,
   type VectorPrimitive,
 } from './model.ts';
 
@@ -56,6 +58,20 @@ export interface BlockPatch {
   status?: CardStatus;
   color?: string;
   text?: string;
+  metric?: string;
+  reactions?: Record<string, number>;
+  add_reaction?: string;
+  resolved?: boolean;
+  add_reply?: { author?: string; key?: string; text: string };
+  from_id?: string;
+  from_port?: PortSide;
+  to_id?: string;
+  to_port?: PortSide;
+  label?: string;
+  dashed?: boolean;
+  target_id?: string;
+  rel_x?: number;
+  rel_y?: number;
 }
 
 export interface UpdateElementInput {
@@ -82,6 +98,51 @@ export interface BatchCreateResult {
   applied: CanvasElement[];
   pending: Array<{ mutation_id: string; element: CanvasElement }>;
   status: 'applied' | 'pending' | 'partial';
+}
+
+export interface BatchErrorItem {
+  index: number;
+  tile_key: string;
+  range_key: string;
+  code: string;
+  reason?: string;
+  message: string;
+  status?: number;
+  latest?: CanvasElement | null;
+}
+
+export interface BatchMoveRecord {
+  from: { tile_key: string; range_key: string };
+  to: { tile_key: string; range_key: string };
+}
+
+export interface BatchUpdateResult {
+  status: 'applied' | 'pending' | 'partial' | 'refused';
+  updated: CanvasElement[];
+  pending: Array<{
+    mutation_id: string;
+    submission_sequence?: number;
+    element: CanvasElement;
+  }>;
+  moved: BatchMoveRecord[];
+  errors: BatchErrorItem[];
+}
+
+export interface BatchDeleteTarget {
+  tile_key: string;
+  range_key: string;
+}
+
+export interface BatchDeleteResult {
+  status: 'applied' | 'pending' | 'partial' | 'refused';
+  deleted: Array<{ tile_key: string; range_key: string }>;
+  pending: Array<{
+    mutation_id: string;
+    tile_key: string;
+    range_key: string;
+    element?: CanvasElement;
+  }>;
+  errors: BatchErrorItem[];
 }
 
 export interface CanvasSummary {
@@ -653,6 +714,15 @@ export class VectorPlaceStore {
     return all;
   }
 
+  getElementById(elementId: string): CanvasElement | undefined {
+    const clean = elementId.trim();
+    if (!clean) return undefined;
+    for (const el of this.elements.values()) {
+      if (el.element_id === clean) return el;
+    }
+    return undefined;
+  }
+
   getPendingProposals(): PendingProposal[] {
     return [...this.pendingProposals.values()];
   }
@@ -670,7 +740,7 @@ export class VectorPlaceStore {
     const valid = validateNewElement(input);
     const created_ms = Math.max(Date.now(), this.lastCreatedMs + 1);
     this.lastCreatedMs = created_ms;
-    const element_id = randomUUID().slice(0, 12);
+    const element_id = valid.element_id ?? randomUUID().slice(0, 12);
     const tile_key = tileKeyFromWorld(valid.bounds_left, valid.bounds_top);
     const range_key = makeRangeKey(created_ms, element_id);
     const author_label = valid.author_label || this.nodeLabel || this.defaultLabelForRole();
@@ -844,28 +914,42 @@ export class VectorPlaceStore {
     }
   }
 
-  async updateElement(input: UpdateElementInput): Promise<UpdateElementResult> {
-    if (this.connectionState === 'waiting_schema') {
-      await this.ensureSchemaIfOwner();
+  private normalizeBlockPatch(
+    patch?: BlockPatch,
+  ): (Omit<BlockPatch, 'add_reply'> & { add_reply?: { author: string; key?: string; text: string } }) | undefined {
+    if (!patch) return undefined;
+    if (!patch.add_reply) {
+      const { add_reply: _none, ...rest } = patch;
+      return rest;
     }
+    const rawReply = patch.add_reply;
+    const text = typeof rawReply.text === 'string' ? rawReply.text.trim() : '';
+    if (!text) {
+      const { add_reply: _ignored, ...rest } = patch;
+      return rest;
+    }
+    const author =
+      typeof rawReply.author === 'string' && rawReply.author.trim().length > 0
+        ? rawReply.author.trim()
+        : this.nodeLabel || this.defaultLabelForRole();
+    const key =
+      typeof rawReply.key === 'string' && rawReply.key.trim().length > 0
+        ? rawReply.key.trim()
+        : this.nodeKey || this.userHash;
+    return {
+      ...patch,
+      add_reply: {
+        author,
+        key,
+        text,
+      },
+    };
+  }
 
-    const tileKey = String(input.tile_key ?? '').trim();
-    const rangeKey = String(input.range_key ?? '').trim();
-    if (!tileKey || !rangeKey) {
-      throw new Error('tile_key and range_key are required');
-    }
-
-    let existing = this.elements.get(keyComposite(tileKey, rangeKey)) ?? null;
-    if (!existing) {
-      existing = await this.readSingleElement(tileKey, rangeKey);
-      if (existing) {
-        this.indexPut(existing);
-      }
-    }
-    if (!existing) {
-      throw new Error(`Element not found on this node (${tileKey} / ${rangeKey}).`);
-    }
-
+  private prepareElementUpdate(existing: CanvasElement, input: UpdateElementInput): {
+    valid: ReturnType<typeof validateNewElement>;
+    newTile: string;
+  } {
     let nextPrimitives = input.primitives ?? existing.primitives;
     let nextTitle = input.element_title ?? existing.element_title;
     let nextWidth = input.bounds_width ?? existing.bounds_width;
@@ -874,19 +958,22 @@ export class VectorPlaceStore {
     const isBlockKind =
       existing.element_kind === 'sticky' ||
       existing.element_kind === 'card' ||
-      existing.element_kind === 'frame';
+      existing.element_kind === 'frame' ||
+      existing.element_kind === 'pin';
     const isBlockResize =
       isBlockKind &&
       input.primitives === undefined &&
       (input.bounds_width !== undefined || input.bounds_height !== undefined);
 
-    if (input.block_patch || isBlockResize) {
+    const normalizedPatch = this.normalizeBlockPatch(input.block_patch);
+
+    if (normalizedPatch || isBlockResize) {
       const patched = updateBlockPrimitives(
         existing.element_kind,
         existing.primitives,
         nextWidth,
         nextHeight,
-        input.block_patch ?? {},
+        normalizedPatch ?? {},
       );
       if (input.primitives === undefined) {
         nextPrimitives = patched.primitives;
@@ -917,6 +1004,75 @@ export class VectorPlaceStore {
     });
 
     const newTile = tileKeyFromWorld(valid.bounds_left, valid.bounds_top);
+    return { valid, newTile };
+  }
+
+  private toBatchError(
+    index: number,
+    tileKey: string,
+    rangeKey: string,
+    err: unknown,
+  ): BatchErrorItem {
+    if (err instanceof AppApiError) {
+      const latest = (err as AppApiError & { latest?: CanvasElement | null }).latest;
+      return {
+        index,
+        tile_key: tileKey,
+        range_key: rangeKey,
+        code: err.code,
+        ...(err.reason ? { reason: err.reason } : {}),
+        message: err.message,
+        status: err.status,
+        ...(latest !== undefined ? { latest } : {}),
+      };
+    }
+    const message = err instanceof Error ? err.message : String(err);
+    const isNotFound = message.toLowerCase().includes('not found');
+    return {
+      index,
+      tile_key: tileKey,
+      range_key: rangeKey,
+      code: isNotFound ? 'not_found' : 'invalid_request',
+      message,
+      status: isNotFound ? 404 : 400,
+    };
+  }
+
+  private computeBatchStatus(
+    appliedCount: number,
+    pendingCount: number,
+    errorCount: number,
+  ): 'applied' | 'pending' | 'partial' | 'refused' {
+    if (appliedCount === 0 && pendingCount === 0 && errorCount > 0) return 'refused';
+    if (errorCount > 0) return 'partial';
+    if (pendingCount === 0) return 'applied';
+    if (appliedCount === 0) return 'pending';
+    return 'partial';
+  }
+
+  async updateElement(input: UpdateElementInput): Promise<UpdateElementResult> {
+    if (this.connectionState === 'waiting_schema') {
+      await this.ensureSchemaIfOwner();
+    }
+
+    const tileKey = String(input.tile_key ?? '').trim();
+    const rangeKey = String(input.range_key ?? '').trim();
+    if (!tileKey || !rangeKey) {
+      throw new Error('tile_key and range_key are required');
+    }
+
+    let existing = this.elements.get(keyComposite(tileKey, rangeKey)) ?? null;
+    if (!existing) {
+      existing = await this.readSingleElement(tileKey, rangeKey);
+      if (existing) {
+        this.indexPut(existing);
+      }
+    }
+    if (!existing) {
+      throw new Error(`Element not found on this node (${tileKey} / ${rangeKey}).`);
+    }
+
+    const { valid, newTile } = this.prepareElementUpdate(existing, input);
     const shouldCrossTileMove =
       newTile !== existing.tile_key && this.may.write && this.role !== 'submit';
 
@@ -1141,7 +1297,7 @@ export class VectorPlaceStore {
       const valid = validateNewElement(item);
       const created_ms = baseMs + idx;
       this.lastCreatedMs = created_ms;
-      const element_id = randomUUID().slice(0, 12);
+      const element_id = valid.element_id ?? randomUUID().slice(0, 12);
       const tile_key = tileKeyFromWorld(valid.bounds_left, valid.bounds_top);
       const range_key = makeRangeKey(created_ms, element_id);
       const author_label = valid.author_label || this.nodeLabel || this.defaultLabelForRole();
@@ -1201,7 +1357,8 @@ export class VectorPlaceStore {
           );
           for (const el of fetched) {
             readBackMap.set(keyComposite(el.tile_key, el.range_key), el);
-            if (el.created_by) this.nodeKey = el.created_by;
+            const selfKey = el.created_by || el.updated_by;
+            if (selfKey) this.nodeKey = selfKey;
           }
         } catch {
           // Fall back to local constructs below.
@@ -1279,6 +1436,397 @@ export class VectorPlaceStore {
     const status: BatchCreateResult['status'] =
       pending.length === 0 ? 'applied' : applied.length === 0 ? 'pending' : 'partial';
     return { applied, pending, status };
+  }
+
+  async updateElementsBatch(updates: UpdateElementInput[]): Promise<BatchUpdateResult> {
+    if (!Array.isArray(updates)) {
+      throw new Error('updates must be an array');
+    }
+    if (updates.length === 0) {
+      return { status: 'applied', updated: [], pending: [], moved: [], errors: [] };
+    }
+    if (this.connectionState === 'waiting_schema') {
+      await this.ensureSchemaIfOwner();
+    }
+
+    const updated: CanvasElement[] = [];
+    const pending: BatchUpdateResult['pending'] = [];
+    const moved: BatchMoveRecord[] = [];
+    const errors: BatchErrorItem[] = [];
+
+    // Contributors (submit role, 1 mutation per proposal) or read-only nodes run item-by-item
+    // so mixed-ownership drags propose allowed records while surfacing per-item refusals cleanly.
+    if (!this.may.write || this.role === 'submit') {
+      for (let i = 0; i < updates.length; i++) {
+        const item = updates[i]!;
+        const tileKey = String(item?.tile_key ?? '').trim();
+        const rangeKey = String(item?.range_key ?? '').trim();
+        try {
+          const res = await this.updateElement(item);
+          if (res.status === 'applied') {
+            updated.push(res.element);
+            if (res.moved_from) {
+              moved.push({
+                from: res.moved_from,
+                to: { tile_key: res.element.tile_key, range_key: res.element.range_key },
+              });
+            }
+          } else {
+            pending.push({
+              mutation_id: res.mutation_id ?? '',
+              submission_sequence: res.submission_sequence,
+              element: res.element,
+            });
+          }
+        } catch (err) {
+          errors.push(this.toBatchError(i, tileKey, rangeKey, err));
+        }
+      }
+      const status = this.computeBatchStatus(updated.length, pending.length, errors.length);
+      return { status, updated, pending, moved, errors };
+    }
+
+    // Batch-fetch any elements missing from the local cache.
+    const missingKeys: Array<{ hash: string; range: string }> = [];
+    const missingSeen = new Set<string>();
+    for (const item of updates) {
+      const tileKey = String(item?.tile_key ?? '').trim();
+      const rangeKey = String(item?.range_key ?? '').trim();
+      if (!tileKey || !rangeKey) continue;
+      const comp = keyComposite(tileKey, rangeKey);
+      if (!this.elements.has(comp) && !missingSeen.has(comp)) {
+        missingSeen.add(comp);
+        missingKeys.push({ hash: tileKey, range: rangeKey });
+      }
+    }
+    if (missingKeys.length > 0) {
+      try {
+        const fetched = await this.batchFetchKeys(missingKeys);
+        for (const el of fetched) {
+          this.indexPut(el);
+        }
+      } catch {
+        // Missing items are reported cleanly below.
+      }
+    }
+
+    interface PreparedBatchUpdate {
+      inputIndex: number;
+      existing: CanvasElement;
+      valid: ReturnType<typeof validateNewElement>;
+      newTile: string;
+      isCrossTile: boolean;
+      nextRecord: ReturnType<typeof buildElementRecord>;
+      mutations: WriteItem[];
+    }
+
+    const prepared: PreparedBatchUpdate[] = [];
+    const seenKeys = new Set<string>();
+
+    for (let i = 0; i < updates.length; i++) {
+      const item = updates[i]!;
+      const tileKey = String(item?.tile_key ?? '').trim();
+      const rangeKey = String(item?.range_key ?? '').trim();
+      if (!tileKey || !rangeKey) {
+        errors.push({
+          index: i,
+          tile_key: tileKey,
+          range_key: rangeKey,
+          code: 'invalid_request',
+          message: 'tile_key and range_key are required',
+          status: 400,
+        });
+        continue;
+      }
+
+      const comp = keyComposite(tileKey, rangeKey);
+      if (seenKeys.has(comp)) {
+        errors.push({
+          index: i,
+          tile_key: tileKey,
+          range_key: rangeKey,
+          code: 'invalid_request',
+          message: `Duplicate element key in batch update (${tileKey} / ${rangeKey}).`,
+          status: 400,
+        });
+        continue;
+      }
+      seenKeys.add(comp);
+
+      const existing = this.elements.get(comp);
+      if (!existing) {
+        errors.push({
+          index: i,
+          tile_key: tileKey,
+          range_key: rangeKey,
+          code: 'not_found',
+          message: `Element not found on this node (${tileKey} / ${rangeKey}).`,
+          status: 404,
+        });
+        continue;
+      }
+
+      let valid: ReturnType<typeof validateNewElement>;
+      let newTile: string;
+      try {
+        const prep = this.prepareElementUpdate(existing, item);
+        valid = prep.valid;
+        newTile = prep.newTile;
+      } catch (err) {
+        errors.push(this.toBatchError(i, tileKey, rangeKey, err));
+        continue;
+      }
+
+      const isCrossTile = newTile !== existing.tile_key;
+      const nextRecord = buildElementRecord({
+        element_id: existing.element_id,
+        tile_key: newTile,
+        range_key: existing.range_key,
+        element_kind: valid.element_kind,
+        element_title: valid.element_title,
+        bounds_left: valid.bounds_left,
+        bounds_top: valid.bounds_top,
+        bounds_width: valid.bounds_width,
+        bounds_height: valid.bounds_height,
+        primitives_json: valid.primitives_json,
+        author_label: existing.author_label,
+        created_ms: existing.created_ms,
+      });
+
+      const mutations: WriteItem[] = isCrossTile
+        ? [
+            {
+              schema: ELEMENT_SCHEMA,
+              op: 'delete',
+              key: { hash: existing.tile_key, range: existing.range_key },
+              revision: existing.revision,
+              ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
+            },
+            {
+              schema: ELEMENT_SCHEMA,
+              op: 'create',
+              key: { hash: newTile, range: existing.range_key },
+              record: nextRecord,
+              ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
+            },
+          ]
+        : [
+            {
+              schema: ELEMENT_SCHEMA,
+              op: 'replace',
+              key: { hash: existing.tile_key, range: existing.range_key },
+              revision: existing.revision,
+              record: nextRecord,
+              ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
+            },
+          ];
+
+      prepared.push({
+        inputIndex: i,
+        existing,
+        valid,
+        newTile,
+        isCrossTile,
+        nextRecord,
+        mutations,
+      });
+    }
+
+    if (prepared.length === 0) {
+      return { status: 'refused', updated, pending, moved, errors };
+    }
+
+    // Pack into atomic /v1/write chunks of at most 64 mutations without splitting any cross-tile move.
+    const MAX_MUTATIONS_PER_BATCH = 64;
+    const chunks: PreparedBatchUpdate[][] = [];
+    let currentChunk: PreparedBatchUpdate[] = [];
+    let currentMutCount = 0;
+    for (const p of prepared) {
+      if (currentChunk.length > 0 && currentMutCount + p.mutations.length > MAX_MUTATIONS_PER_BATCH) {
+        chunks.push(currentChunk);
+        currentChunk = [];
+        currentMutCount = 0;
+      }
+      currentChunk.push(p);
+      currentMutCount += p.mutations.length;
+    }
+    if (currentChunk.length > 0) {
+      chunks.push(currentChunk);
+    }
+
+    const allUpserted: CanvasElement[] = [];
+    const allDeleted: Array<{ tile_key: string; range_key: string }> = [];
+
+    for (const chunk of chunks) {
+      const chunkMutations: WriteItem[] = [];
+      const itemOffsets: Array<{ item: PreparedBatchUpdate; start: number; end: number }> = [];
+      for (const item of chunk) {
+        const start = chunkMutations.length;
+        chunkMutations.push(...item.mutations);
+        itemOffsets.push({ item, start, end: chunkMutations.length });
+      }
+
+      let writeRes;
+      try {
+        writeRes = await this.db.write(chunkMutations, { idempotencyKey: randomUUID() });
+      } catch (err) {
+        if (err instanceof AppApiError && err.code === 'conflict') {
+          if (err.index !== undefined) {
+            const hit = itemOffsets.find((o) => err.index! >= o.start && err.index! < o.end);
+            if (hit) {
+              await this.refreshOnConflict(hit.item.existing.tile_key, hit.item.existing.range_key, err);
+            }
+          } else {
+            try {
+              const refreshed = await this.batchFetchKeys(
+                chunk.map((item) => ({ hash: item.existing.tile_key, range: item.existing.range_key })),
+              );
+              for (const el of refreshed) {
+                this.indexPut(el);
+              }
+              if (refreshed.length > 0) {
+                this.emit({
+                  type: 'delta',
+                  upserted: refreshed,
+                  deleted: [],
+                  head: this.changesCursor,
+                  sync_ms: 0,
+                });
+              }
+            } catch {
+              // Best-effort refresh.
+            }
+          }
+        }
+
+        for (const { item, start, end } of itemOffsets) {
+          const isExactTarget =
+            err instanceof AppApiError &&
+            err.index !== undefined &&
+            err.index >= start &&
+            err.index < end;
+          const entry = this.toBatchError(
+            item.inputIndex,
+            item.existing.tile_key,
+            item.existing.range_key,
+            err,
+          );
+          if (!isExactTarget && err instanceof AppApiError && err.index !== undefined) {
+            delete entry.latest;
+          }
+          errors.push(entry);
+        }
+        continue;
+      }
+
+      if (writeRes.status === 'applied') {
+        const readBackMap = new Map<string, CanvasElement>();
+        try {
+          const fetched = await this.batchFetchKeys(
+            chunk.map((item) => ({ hash: item.newTile, range: item.existing.range_key })),
+          );
+          for (const el of fetched) {
+            readBackMap.set(keyComposite(el.tile_key, el.range_key), el);
+            if (el.updated_by) this.nodeKey = el.updated_by;
+          }
+        } catch {
+          // Fall back to local constructs below.
+        }
+
+        for (const { item, end } of itemOffsets) {
+          const k = keyComposite(item.newTile, item.existing.range_key);
+          const revIdx = end - 1;
+          const newElement = readBackMap.get(k) ?? {
+            element_id: item.existing.element_id,
+            tile_key: item.newTile,
+            range_key: item.existing.range_key,
+            element_kind: item.valid.element_kind,
+            element_title: item.valid.element_title,
+            bounds_left: item.valid.bounds_left,
+            bounds_top: item.valid.bounds_top,
+            bounds_width: item.valid.bounds_width,
+            bounds_height: item.valid.bounds_height,
+            primitives: item.valid.primitives,
+            author_label: item.existing.author_label,
+            created_ms: item.existing.created_ms,
+            revision: writeRes.revisions[revIdx] ?? item.existing.revision,
+            created_by: item.isCrossTile
+              ? this.nodeKey || this.userHash || item.existing.created_by
+              : item.existing.created_by,
+            updated_by: this.nodeKey || this.userHash || item.existing.updated_by,
+            byte_size: Buffer.byteLength(JSON.stringify(item.nextRecord), 'utf8'),
+          };
+
+          if (item.isCrossTile) {
+            this.indexDelete(item.existing.tile_key, item.existing.range_key);
+            const from = {
+              tile_key: item.existing.tile_key,
+              range_key: item.existing.range_key,
+            };
+            const to = {
+              tile_key: newElement.tile_key,
+              range_key: newElement.range_key,
+            };
+            allDeleted.push(from);
+            moved.push({ from, to });
+          }
+          this.indexPut(newElement);
+          updated.push(newElement);
+          allUpserted.push(newElement);
+        }
+      } else {
+        const item = chunk[0]!;
+        const optimistic: CanvasElement = {
+          element_id: item.existing.element_id,
+          tile_key: item.existing.tile_key,
+          range_key: item.existing.range_key,
+          element_kind: item.valid.element_kind,
+          element_title: item.valid.element_title,
+          bounds_left: item.valid.bounds_left,
+          bounds_top: item.valid.bounds_top,
+          bounds_width: item.valid.bounds_width,
+          bounds_height: item.valid.bounds_height,
+          primitives: item.valid.primitives,
+          author_label: item.existing.author_label,
+          created_ms: item.existing.created_ms,
+          revision: 'pending',
+          created_by: item.existing.created_by,
+          updated_by: this.userHash,
+          byte_size: Buffer.byteLength(JSON.stringify(item.nextRecord), 'utf8'),
+        };
+        const proposal: PendingProposal = {
+          mutation_id: writeRes.mutation_id,
+          submission_sequence: writeRes.submission_sequence,
+          created_at_ms: Date.now(),
+          status: 'pending',
+          action: 'replace',
+          element: optimistic,
+        };
+        this.pendingProposals.set(proposal.mutation_id, proposal);
+        this.emit({ type: 'proposal', proposal });
+        pending.push({
+          mutation_id: writeRes.mutation_id,
+          submission_sequence: writeRes.submission_sequence,
+          element: optimistic,
+        });
+      }
+    }
+
+    if (allUpserted.length > 0 || allDeleted.length > 0) {
+      this.emit({
+        type: 'delta',
+        upserted: allUpserted,
+        deleted: allDeleted,
+        head: this.changesCursor,
+        sync_ms: 0,
+      });
+    }
+    if (allDeleted.length > 0 || pending.length > 0) {
+      this.emit({ type: 'status', info: this.getInfo() });
+    }
+
+    const status = this.computeBatchStatus(updated.length, pending.length, errors.length);
+    return { status, updated, pending, moved, errors };
   }
 
   async listCanvases(): Promise<CanvasListResult> {
@@ -1572,6 +2120,209 @@ export class VectorPlaceStore {
     }
 
     return { status: 'pending', mutation_id: writeRes.mutation_id };
+  }
+
+  async deleteElementsBatch(targets: BatchDeleteTarget[]): Promise<BatchDeleteResult> {
+    if (!Array.isArray(targets)) {
+      throw new Error('targets must be an array');
+    }
+    if (targets.length === 0) {
+      return { status: 'applied', deleted: [], pending: [], errors: [] };
+    }
+
+    const deleted: Array<{ tile_key: string; range_key: string }> = [];
+    const pending: BatchDeleteResult['pending'] = [];
+    const errors: BatchErrorItem[] = [];
+
+    const uniqueTargets: Array<{ index: number; tile_key: string; range_key: string }> = [];
+    const seen = new Set<string>();
+    for (let i = 0; i < targets.length; i++) {
+      const t = targets[i];
+      const tileKey = String(t?.tile_key ?? '').trim();
+      const rangeKey = String(t?.range_key ?? '').trim();
+      if (!tileKey || !rangeKey) {
+        errors.push({
+          index: i,
+          tile_key: tileKey,
+          range_key: rangeKey,
+          code: 'invalid_request',
+          message: 'tile_key and range_key are required',
+          status: 400,
+        });
+        continue;
+      }
+      const comp = keyComposite(tileKey, rangeKey);
+      if (seen.has(comp)) continue;
+      seen.add(comp);
+      uniqueTargets.push({ index: i, tile_key: tileKey, range_key: rangeKey });
+    }
+
+    if (uniqueTargets.length === 0) {
+      return {
+        status: errors.length > 0 ? 'refused' : 'applied',
+        deleted,
+        pending,
+        errors,
+      };
+    }
+
+    // Submitters (1 mutation per proposal) or read-only nodes run sequentially.
+    if (!this.may.write || this.role === 'submit') {
+      for (const t of uniqueTargets) {
+        const existing = this.elements.get(keyComposite(t.tile_key, t.range_key));
+        try {
+          const res = await this.deleteElement(t.tile_key, t.range_key);
+          if (res.status === 'applied') {
+            deleted.push({ tile_key: t.tile_key, range_key: t.range_key });
+          } else {
+            pending.push({
+              mutation_id: res.mutation_id ?? '',
+              tile_key: t.tile_key,
+              range_key: t.range_key,
+              ...(existing ? { element: existing } : {}),
+            });
+          }
+        } catch (err) {
+          errors.push(this.toBatchError(t.index, t.tile_key, t.range_key, err));
+        }
+      }
+      const status = this.computeBatchStatus(deleted.length, pending.length, errors.length);
+      return { status, deleted, pending, errors };
+    }
+
+    // Resolve revisions for any targets not in the local index.
+    const missingKeys = uniqueTargets
+      .filter((t) => !this.elements.has(keyComposite(t.tile_key, t.range_key)))
+      .map((t) => ({ hash: t.tile_key, range: t.range_key }));
+    if (missingKeys.length > 0) {
+      try {
+        const fetched = await this.batchFetchKeys(missingKeys);
+        for (const el of fetched) {
+          this.indexPut(el);
+        }
+      } catch {
+        // Missing items are reported cleanly below.
+      }
+    }
+
+    const prepared: Array<{
+      index: number;
+      tile_key: string;
+      range_key: string;
+      revision: string;
+      existing: CanvasElement;
+    }> = [];
+    for (const t of uniqueTargets) {
+      const existing = this.elements.get(keyComposite(t.tile_key, t.range_key));
+      if (!existing?.revision) {
+        errors.push({
+          index: t.index,
+          tile_key: t.tile_key,
+          range_key: t.range_key,
+          code: 'not_found',
+          message: `Element not found on this node (${t.tile_key} / ${t.range_key}).`,
+          status: 404,
+        });
+        continue;
+      }
+      prepared.push({
+        index: t.index,
+        tile_key: t.tile_key,
+        range_key: t.range_key,
+        revision: existing.revision,
+        existing,
+      });
+    }
+
+    if (prepared.length === 0) {
+      return { status: 'refused', deleted, pending, errors };
+    }
+
+    const BATCH_SIZE = 64;
+    for (let i = 0; i < prepared.length; i += BATCH_SIZE) {
+      const slice = prepared.slice(i, i + BATCH_SIZE);
+      const mutations: WriteDelete[] = slice.map((item) => ({
+        schema: ELEMENT_SCHEMA,
+        op: 'delete',
+        key: { hash: item.tile_key, range: item.range_key },
+        revision: item.revision,
+        ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
+      }));
+
+      let writeRes;
+      try {
+        writeRes = await this.db.write(mutations, { idempotencyKey: randomUUID() });
+      } catch (err) {
+        if (err instanceof AppApiError && err.code === 'conflict') {
+          if (err.index !== undefined && slice[err.index]) {
+            const hit = slice[err.index]!;
+            await this.refreshOnConflict(hit.tile_key, hit.range_key, err);
+          } else {
+            try {
+              const refreshed = await this.batchFetchKeys(
+                slice.map((item) => ({ hash: item.tile_key, range: item.range_key })),
+              );
+              for (const el of refreshed) {
+                this.indexPut(el);
+              }
+            } catch {
+              // Best-effort refresh.
+            }
+          }
+        }
+        for (let j = 0; j < slice.length; j++) {
+          const item = slice[j]!;
+          const isExactTarget = err instanceof AppApiError && err.index === j;
+          const entry = this.toBatchError(item.index, item.tile_key, item.range_key, err);
+          if (!isExactTarget && err instanceof AppApiError && err.index !== undefined) {
+            delete entry.latest;
+          }
+          errors.push(entry);
+        }
+        continue;
+      }
+
+      if (writeRes.status === 'applied') {
+        for (const item of slice) {
+          this.indexDelete(item.tile_key, item.range_key);
+          deleted.push({ tile_key: item.tile_key, range_key: item.range_key });
+        }
+      } else {
+        const first = slice[0]!;
+        const proposal: PendingProposal = {
+          mutation_id: writeRes.mutation_id,
+          submission_sequence: writeRes.submission_sequence,
+          created_at_ms: Date.now(),
+          status: 'pending',
+          action: 'delete',
+          element: first.existing,
+        };
+        this.pendingProposals.set(proposal.mutation_id, proposal);
+        this.emit({ type: 'proposal', proposal });
+        pending.push({
+          mutation_id: writeRes.mutation_id,
+          tile_key: first.tile_key,
+          range_key: first.range_key,
+          element: first.existing,
+        });
+      }
+    }
+
+    if (deleted.length > 0) {
+      this.emit({
+        type: 'delta',
+        upserted: [],
+        deleted,
+        head: this.changesCursor,
+        sync_ms: 0,
+      });
+    }
+    if (deleted.length > 0 || pending.length > 0) {
+      this.emit({ type: 'status', info: this.getInfo() });
+    }
+
+    const status = this.computeBatchStatus(deleted.length, pending.length, errors.length);
+    return { status, deleted, pending, errors };
   }
 
   async pollOnce(foreground = true): Promise<{

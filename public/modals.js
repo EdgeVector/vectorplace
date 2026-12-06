@@ -1,4 +1,4 @@
-// Modals for VectorPlace: Mermaid Import, Canvas Switcher & Share, and Double-Click Block Editor.
+// Modals for VectorPlace v0.2: Mermaid Import, Canvas Switcher & Share, and Structured Block / Pin Editor.
 
 const MERMAID_TEMPLATES = [
   {
@@ -7,11 +7,11 @@ const MERMAID_TEMPLATES = [
     frameTitle: 'LastDB Whole-DB Sharing',
     source: [
       'flowchart LR',
-      '  owner[Owner Node] -->|publishes log| relay[ExeMem Relay]',
-      '  writer[Writer Node] -->|commits| relay',
-      '  contrib[Contributor] -.->|sealed proposal| relay',
+      '  owner[Owner Node | Settles & grants] -->|publishes log| relay[ExeMem Relay | Encrypted mailbox]',
+      '  writer[Writer Node | Direct commits] -->|write| relay',
+      '  contrib[Contributor | Layer 2 submit] -.->|sealed proposal| relay',
       '  relay -->|verifies & settles| owner',
-      '  relay -->|encrypted replica| reader[Reader Node]',
+      '  relay -->|local replica| reader[Reader Node | Zero central DB]',
     ].join('\n'),
   },
   {
@@ -45,27 +45,40 @@ const MERMAID_TEMPLATES = [
 ];
 
 const STICKY_COLORS = [
-  { hex: '#facc15', name: 'Yellow' },
+  { hex: '#f59e0b', name: 'Amber' },
   { hex: '#38bdf8', name: 'Sky' },
-  { hex: '#a78bfa', name: 'Violet' },
-  { hex: '#4ade80', name: 'Mint' },
-  { hex: '#fb7185', name: 'Rose' },
+  { hex: '#8b5cf6', name: 'Violet' },
+  { hex: '#10b981', name: 'Emerald' },
+  { hex: '#f43f5e', name: 'Rose' },
 ];
 
 const BLOCK_COLORS = [
   { hex: '#38bdf8', name: 'Sky' },
-  { hex: '#4ade80', name: 'Mint' },
-  { hex: '#a78bfa', name: 'Violet' },
-  { hex: '#facc15', name: 'Amber' },
-  { hex: '#fb7185', name: 'Rose' },
-  { hex: '#22d3ee', name: 'Cyan' },
+  { hex: '#10b981', name: 'Emerald' },
+  { hex: '#8b5cf6', name: 'Violet' },
+  { hex: '#f59e0b', name: 'Amber' },
+  { hex: '#f43f5e', name: 'Rose' },
+  { hex: '#64748b', name: 'Slate' },
+];
+
+const PIN_COLORS = [
+  { hex: '#8b5cf6', name: 'Violet' },
+  { hex: '#0ea5e9', name: 'Sky' },
+  { hex: '#f59e0b', name: 'Amber' },
+  { hex: '#10b981', name: 'Emerald' },
+  { hex: '#f43f5e', name: 'Rose' },
 ];
 
 const CARD_STATUSES = [
-  { id: 'healthy', label: 'Healthy', dot: '#4ade80' },
-  { id: 'warn', label: 'Warn', dot: '#facc15' },
-  { id: 'degraded', label: 'Degraded', dot: '#fb7185' },
+  { id: 'healthy', label: 'Healthy', dot: '#10b981' },
+  { id: 'warn', label: 'Warn', dot: '#f59e0b' },
+  { id: 'degraded', label: 'Degraded', dot: '#f43f5e' },
   { id: 'neutral', label: 'Neutral', dot: '#94a3b8' },
+];
+
+const PIN_STATUSES = [
+  { id: 'open', label: 'Open', dot: '#8b5cf6' },
+  { id: 'resolved', label: 'Resolved', dot: '#10b981' },
 ];
 
 async function copyText(text) {
@@ -111,9 +124,9 @@ function buildColorChips(container, palette, selectedHex, onSelect) {
   }
 }
 
-function buildStatusPills(container, selectedStatus, onSelect) {
+function buildStatusPills(container, statuses, selectedStatus, onSelect) {
   container.replaceChildren();
-  for (const s of CARD_STATUSES) {
+  for (const s of statuses) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = `status-pill-btn${s.id === selectedStatus ? ' active' : ''}`;
@@ -145,7 +158,6 @@ export function createModals(ctx) {
   const mermaidCloseBtn = document.getElementById('mermaid-close');
   const mermaidCancelBtn = document.getElementById('mermaid-cancel');
 
-  // Build starter template chips once
   mermaidTemplatesWrap.replaceChildren();
   for (const tpl of MERMAID_TEMPLATES) {
     const btn = document.createElement('button');
@@ -171,7 +183,8 @@ export function createModals(ctx) {
     const readOnly = !ctx.canMutate();
     mermaidSubmitBtn.disabled = readOnly;
     if (readOnly) {
-      mermaidErrorEl.textContent = 'This local LastDB replica is read-only. Switch to a write or submit node to import diagrams.';
+      mermaidErrorEl.textContent =
+        'This local LastDB replica is read-only. Switch to a write or submit node to import diagrams.';
       mermaidErrorEl.classList.remove('hidden');
     }
     mermaidBackdrop.classList.remove('hidden');
@@ -381,7 +394,6 @@ export function createModals(ctx) {
     const dbId = shareData?.database_id || info?.database_id || '';
     shareDbLabel.textContent = dbId ? `${dbName} · ${ctx.shortKey(dbId)}` : dbName;
 
-    // Share Link section
     shareLinkBox.replaceChildren();
     if (shareData?.share_link) {
       const wrap = document.createElement('div');
@@ -421,7 +433,6 @@ export function createModals(ctx) {
       shareLinkBox.appendChild(note);
     }
 
-    // Active Grants section
     shareGrantsBox.replaceChildren();
     if (shareData?.grants_error) {
       const errNote = document.createElement('div');
@@ -485,7 +496,9 @@ export function createModals(ctx) {
 
     const canGrant = Boolean(info?.may?.grant || info?.role === 'owner');
     grantSubmitBtn.disabled = !canGrant;
-    grantSubmitBtn.title = canGrant ? 'Update access grant on this database' : 'Only database owners/granters can issue grants';
+    grantSubmitBtn.title = canGrant
+      ? 'Update access grant on this database'
+      : 'Only database owners/granters can issue grants';
   }
 
   async function refreshCanvasModalData() {
@@ -526,7 +539,7 @@ export function createModals(ctx) {
 
   function openCanvasModal(initialTab = 'list') {
     closeAll();
-    setCanvasTab(initialTab);
+    setCanvasTab(initialTab === 'share' ? 'share' : 'list');
     canvasBackdrop.classList.remove('hidden');
     void refreshCanvasModalData();
   }
@@ -646,7 +659,7 @@ export function createModals(ctx) {
     if (e.target === canvasBackdrop) closeCanvasModal();
   });
 
-  // ── 3. Inline Double-Click Block Editor Modal ─────────────────────────────
+  // ── 3. Structured Block & Spatial Review Pin Editor Modal ─────────────────
   const editBackdrop = document.getElementById('block-editor-modal');
   const editHeading = document.getElementById('block-editor-heading');
   const editKindPill = document.getElementById('block-editor-kind');
@@ -655,10 +668,15 @@ export function createModals(ctx) {
   const editTitleInput = document.getElementById('be-title');
   const editSubtitleRow = document.getElementById('be-row-subtitle');
   const editSubtitleInput = document.getElementById('be-subtitle');
+  const editMetricRow = document.getElementById('be-row-metric');
+  const editMetricInput = document.getElementById('be-metric');
   const editBodyRow = document.getElementById('be-row-body');
+  const editBodyLabel = document.getElementById('be-body-label');
   const editBodyInput = document.getElementById('be-body');
   const editStatusRow = document.getElementById('be-row-status');
   const editStatusWrap = document.getElementById('be-status-pills');
+  const editPinStatusRow = document.getElementById('be-row-pin-status');
+  const editPinStatusWrap = document.getElementById('be-pin-status-pills');
   const editColorRow = document.getElementById('be-row-color');
   const editColorWrap = document.getElementById('be-color-chips');
   const editErrorEl = document.getElementById('block-editor-error');
@@ -669,6 +687,7 @@ export function createModals(ctx) {
   let editingItem = null;
   let editingBlockKind = 'text';
   let editingStatus = 'healthy';
+  let editingPinStatus = 'open';
   let editingColor = '#38bdf8';
 
   function openBlockEditor(item) {
@@ -683,14 +702,22 @@ export function createModals(ctx) {
     editKindPill.textContent = kind;
 
     const firstTextPrim = (item.primitives ?? []).find((p) => p && p.t === 'text');
-    editingColor = meta?.color || firstTextPrim?.color || (kind === 'sticky' ? '#facc15' : '#38bdf8');
+    editingColor =
+      meta?.color ||
+      firstTextPrim?.color ||
+      (kind === 'sticky' ? '#f59e0b' : kind === 'pin' ? '#8b5cf6' : '#38bdf8');
     editingStatus = meta?.status || 'healthy';
+    editingPinStatus =
+      meta?.resolved || meta?.pin_status === 'resolved' || meta?.status === 'resolved'
+        ? 'resolved'
+        : 'open';
 
-    // Reset row visibility
     editTitleRow.classList.add('hidden');
     editSubtitleRow.classList.add('hidden');
+    if (editMetricRow) editMetricRow.classList.add('hidden');
     editBodyRow.classList.add('hidden');
     editStatusRow.classList.add('hidden');
+    if (editPinStatusRow) editPinStatusRow.classList.add('hidden');
     editColorRow.classList.remove('hidden');
 
     if (kind === 'sticky') {
@@ -699,6 +726,7 @@ export function createModals(ctx) {
       editTitleLabel.textContent = 'Title (optional)';
       editTitleInput.value = meta?.title || '';
       editBodyRow.classList.remove('hidden');
+      if (editBodyLabel) editBodyLabel.textContent = 'Note Body';
       editBodyInput.value = meta?.body || item.element_title || '';
       buildColorChips(editColorWrap, STICKY_COLORS, editingColor, (hex) => {
         editingColor = hex;
@@ -711,10 +739,39 @@ export function createModals(ctx) {
       editTitleInput.value = meta?.title || item.element_title || '';
       editSubtitleRow.classList.remove('hidden');
       editSubtitleInput.value = meta?.subtitle || '';
+      if (editMetricRow && editMetricInput) {
+        editMetricRow.classList.remove('hidden');
+        editMetricInput.value = meta?.metric || '';
+      }
       editStatusRow.classList.remove('hidden');
-      buildStatusPills(editStatusWrap, editingStatus, (st) => {
+      buildStatusPills(editStatusWrap, CARD_STATUSES, editingStatus, (st) => {
         editingStatus = st;
       });
+      buildColorChips(editColorWrap, BLOCK_COLORS, editingColor, (hex) => {
+        editingColor = hex;
+      });
+      setTimeout(() => editTitleInput.focus(), 10);
+    } else if (kind === 'pin') {
+      const pinNum = meta?.pin_number ? ` #${meta.pin_number}` : '';
+      editHeading.textContent = `Edit Review Pin${pinNum}`;
+      editBodyRow.classList.remove('hidden');
+      if (editBodyLabel) editBodyLabel.textContent = 'Review Comment';
+      editBodyInput.value = meta?.body || item.element_title || '';
+      if (editPinStatusRow && editPinStatusWrap) {
+        editPinStatusRow.classList.remove('hidden');
+        buildStatusPills(editPinStatusWrap, PIN_STATUSES, editingPinStatus, (st) => {
+          editingPinStatus = st;
+        });
+      }
+      buildColorChips(editColorWrap, PIN_COLORS, editingColor, (hex) => {
+        editingColor = hex;
+      });
+      setTimeout(() => editBodyInput.focus(), 10);
+    } else if (kind === 'arrow') {
+      editHeading.textContent = 'Edit Connector';
+      editTitleRow.classList.remove('hidden');
+      editTitleLabel.textContent = 'Connector Label (optional)';
+      editTitleInput.value = meta?.label || '';
       buildColorChips(editColorWrap, BLOCK_COLORS, editingColor, (hex) => {
         editingColor = hex;
       });
@@ -775,7 +832,24 @@ export function createModals(ctx) {
       patch.title = title;
       patch.subtitle = editSubtitleInput.value.trim();
       patch.status = editingStatus;
+      if (editMetricInput) {
+        patch.metric = editMetricInput.value.trim();
+      }
       elementTitle = title;
+    } else if (editingBlockKind === 'pin') {
+      const body = editBodyInput.value.trim();
+      if (!body) {
+        editErrorEl.textContent = 'Review pin comment cannot be empty.';
+        editErrorEl.classList.remove('hidden');
+        return;
+      }
+      patch.body = body;
+      patch.resolved = editingPinStatus === 'resolved';
+      elementTitle = body.split('\n')[0].slice(0, 80);
+    } else if (editingBlockKind === 'arrow') {
+      const label = editTitleInput.value.trim().slice(0, 64);
+      patch.label = label;
+      elementTitle = label || editingItem.element_title || 'Connector';
     } else if (editingBlockKind === 'frame') {
       const title = editTitleInput.value.trim();
       if (!title) {
@@ -812,7 +886,7 @@ export function createModals(ctx) {
       if (!res.ok) {
         const code = data?.error?.code;
         if (code === 'not_record_creator') {
-          const msg = 'Protected by LastDB Layer 2: submit members can only edit their own notes/cards.';
+          const msg = 'Protected by LastDB Layer 2: submit members can only edit their own pins/notes.';
           editErrorEl.textContent = msg;
           editErrorEl.classList.remove('hidden');
           ctx.toast(msg, 'err', 5200);
@@ -850,7 +924,7 @@ export function createModals(ctx) {
   editBackdrop.addEventListener('click', (e) => {
     if (e.target === editBackdrop) closeBlockEditor();
   });
-  for (const field of [editTitleInput, editSubtitleInput]) {
+  for (const field of [editTitleInput, editSubtitleInput, editMetricInput].filter(Boolean)) {
     field.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
@@ -886,11 +960,14 @@ export function createModals(ctx) {
   return {
     openMermaidModal,
     openCanvasModal,
+    openCanvasesModal: (tab) => openCanvasModal(tab === 'share' ? 'share' : 'list'),
     openBlockEditor,
     closeAll,
     isAnyOpen,
     STICKY_COLORS,
     BLOCK_COLORS,
+    PIN_COLORS,
     CARD_STATUSES,
+    PIN_STATUSES,
   };
 }

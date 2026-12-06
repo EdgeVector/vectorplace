@@ -4,7 +4,9 @@ import manifest from './lastdb-app.json';
 import {
   buildCardElement,
   buildFrameElement,
+  buildPinElement,
   buildStickyElement,
+  extractBlockMeta,
 } from './src/blocks.ts';
 import { parseAndLayoutMermaid } from './src/mermaid.ts';
 import {
@@ -21,7 +23,15 @@ import {
   type UpdateElementInput,
 } from './src/store.ts';
 
-const BOOLEAN_FLAGS = new Set(['json', 'stdin', 'help', 'open', 'no-open']);
+const BOOLEAN_FLAGS = new Set([
+  'json',
+  'stdin',
+  'help',
+  'open',
+  'no-open',
+  'resolve',
+  'reopen',
+]);
 const VALID_CARD_STATUSES = new Set<CardStatus>(['healthy', 'warn', 'degraded', 'neutral']);
 
 function parseFlags(args: string[]): { positional: string[]; flags: Record<string, string | boolean> } {
@@ -131,9 +141,10 @@ Commands:
   vectorplace canvases [--json]
   vectorplace place --stamp <id> [--x 0] [--y 0] [--title "..."] [--color "#38bdf8"] [--label "..."] [--db <id>] [--json]
   vectorplace sticky --text "..." [--title "..."] [--x 0] [--y 0] [--color "#facc15"] [--label "..."] [--db <id>] [--json]
-  vectorplace card --title "..." [--subtitle "..."] [--status healthy|warn|degraded|neutral] [--x 0] [--y 0] [--color "#38bdf8"] [--label "..."] [--db <id>] [--json]
+  vectorplace card --title "..." [--subtitle "..."] [--metric "..."] [--status healthy|warn|degraded|neutral] [--x 0] [--y 0] [--color "#38bdf8"] [--label "..."] [--db <id>] [--json]
   vectorplace frame --title "..." [--x 0] [--y 0] [--w 760] [--h 440] [--color "#38bdf8"] [--label "..."] [--db <id>] [--json]
-  vectorplace update --tile <t:c:r> --range <range> [--x <n>] [--y <n>] [--w <n>] [--h <n>] [--title "..."] [--subtitle "..."] [--body "..."] [--status healthy|warn|degraded|neutral] [--color "#..."] [--db <id>] [--json]
+  vectorplace pin --text "..." [--title "..."] [--target <element_id>] [--x 0] [--y 0] [--color "#8b5cf6"] [--label "..."] [--db <id>] [--json]
+  vectorplace update --tile <t:c:r> --range <range> [--x <n>] [--y <n>] [--w <n>] [--h <n>] [--title "..."] [--subtitle "..."] [--body "..."] [--metric "..."] [--status healthy|warn|degraded|neutral] [--color "#..."] [--reply "..."] [--resolve | --reopen] [--label "..."] [--db <id>] [--json]
   vectorplace import-mermaid [<file> | --stdin | --source "..."] [--x 0] [--y 0] [--frame "Title"] [--label "..."] [--db <id>] [--json]
   vectorplace delete --tile <t:c:r> --range <range> [--db <id>] [--json]
   vectorplace roundtrip <text>
@@ -375,10 +386,11 @@ if (command === 'serve') {
 } else if (command === 'card') {
   const title = strFlag(flags, 'title') ?? positional[0];
   if (!title) {
-    console.error('Usage: vectorplace card --title "..." [--subtitle "..."] [--status healthy|warn|degraded|neutral] [--x 0] [--y 0] [--color "#38bdf8"] [--label "..."] [--db <id>] [--json]');
+    console.error('Usage: vectorplace card --title "..." [--subtitle "..."] [--metric "..."] [--status healthy|warn|degraded|neutral] [--x 0] [--y 0] [--color "#38bdf8"] [--label "..."] [--db <id>] [--json]');
     process.exit(2);
   }
   const status = parseCardStatusFlag(strFlag(flags, 'status'));
+  const metric = strFlag(flags, 'metric');
   const store = new VectorPlaceStore({
     database: strFlag(flags, 'db'),
     nodeLabel: strFlag(flags, 'label'),
@@ -390,6 +402,7 @@ if (command === 'serve') {
       y: numFlag(flags, 'y', 0),
       title,
       subtitle: strFlag(flags, 'subtitle') ?? strFlag(flags, 'body'),
+      ...(metric !== undefined ? { metric } : {}),
       status,
       color: strFlag(flags, 'color') ?? '#38bdf8',
       width: optNumFlag(flags, 'w') ?? optNumFlag(flags, 'width'),
@@ -441,11 +454,74 @@ if (command === 'serve') {
   } catch (err) {
     handleCliError(err, Boolean(flags.json));
   }
+} else if (command === 'pin') {
+  const text = strFlag(flags, 'text') ?? strFlag(flags, 'body') ?? positional[0];
+  if (!text) {
+    console.error('Usage: vectorplace pin --text "..." [--title "..."] [--target <element_id>] [--x 0] [--y 0] [--color "#8b5cf6"] [--label "..."] [--db <id>] [--json]');
+    process.exit(2);
+  }
+  const store = new VectorPlaceStore({
+    database: strFlag(flags, 'db'),
+    nodeLabel: strFlag(flags, 'label'),
+  });
+  await store.init();
+  try {
+    const targetArg = strFlag(flags, 'target')?.trim();
+    const explicitX = optNumFlag(flags, 'x');
+    const explicitY = optNumFlag(flags, 'y');
+    let targetId = targetArg || undefined;
+    let x = explicitX ?? 0;
+    let y = explicitY ?? 0;
+    let relX: number | undefined;
+    let relY: number | undefined;
+
+    if (targetArg) {
+      const targetEl =
+        store.getElementById(targetArg) ??
+        store.getAllElements().find((el) => extractBlockMeta(el.primitives)?.node_id === targetArg);
+      if (targetEl) {
+        targetId = targetEl.element_id;
+        x = explicitX ?? targetEl.bounds_left + targetEl.bounds_width - 14;
+        y = explicitY ?? targetEl.bounds_top - 14;
+        relX = Math.round((x - targetEl.bounds_left) * 100) / 100;
+        relY = Math.round((y - targetEl.bounds_top) * 100) / 100;
+      }
+    }
+
+    const input = buildPinElement({
+      x,
+      y,
+      body: text,
+      title: strFlag(flags, 'title'),
+      color: strFlag(flags, 'color') ?? '#8b5cf6',
+      ...(targetId !== undefined ? { target_id: targetId } : {}),
+      ...(relX !== undefined ? { rel_x: relX } : {}),
+      ...(relY !== undefined ? { rel_y: relY } : {}),
+      author_label: strFlag(flags, 'label') ?? store.getInfo().node_label,
+    });
+    const res = await store.createElement(input);
+    if (flags.json) {
+      console.log(JSON.stringify(res, null, 2));
+    } else {
+      console.log(
+        `${res.status.toUpperCase()} pin tile=${res.element.tile_key} range=${res.element.range_key} ` +
+          `id=${res.element.element_id} ` +
+          (res.mutation_id ? `mutation_id=${res.mutation_id}` : `rev=${res.element.revision.slice(0, 10)}`),
+      );
+    }
+  } catch (err) {
+    handleCliError(err, Boolean(flags.json));
+  }
 } else if (command === 'update') {
-  const tile = strFlag(flags, 'tile');
-  const range = strFlag(flags, 'range');
-  if (!tile || !range) {
-    console.error('Usage: vectorplace update --tile <t:c:r> --range <range> [--x <n>] [--y <n>] [--title "..."] [--subtitle "..."] [--body "..."] [--status healthy|warn|degraded|neutral] [--color "#..."] [--db <id>] [--json]');
+  const targetId = strFlag(flags, 'id') ?? positional[0];
+  let tile = strFlag(flags, 'tile');
+  let range = strFlag(flags, 'range');
+  if ((!tile || !range) && !targetId) {
+    console.error('Usage: vectorplace update (--id <element_id|node_id> | --tile <t:c:r> --range <range>) [--x <n>] [--y <n>] [--title "..."] [--subtitle "..."] [--body "..."] [--metric "..."] [--status healthy|warn|degraded|neutral] [--color "#..."] [--reply "..."] [--resolve | --reopen] [--label "..."] [--db <id>] [--json]');
+    process.exit(2);
+  }
+  if (flags.resolve && flags.reopen) {
+    console.error('Cannot combine --resolve and --reopen in the same update.');
     process.exit(2);
   }
   const status = parseCardStatusFlag(strFlag(flags, 'status'));
@@ -453,34 +529,61 @@ if (command === 'serve') {
   const subtitle = strFlag(flags, 'subtitle');
   const body = strFlag(flags, 'body');
   const text = strFlag(flags, 'text');
+  const metric = strFlag(flags, 'metric');
   const color = strFlag(flags, 'color');
+  const reply = strFlag(flags, 'reply');
+  const label = strFlag(flags, 'label');
 
   const patch: BlockPatch = {};
   if (title !== undefined) patch.title = title;
   if (subtitle !== undefined) patch.subtitle = subtitle;
   if (body !== undefined) patch.body = body;
   if (text !== undefined) patch.text = text;
+  if (metric !== undefined) patch.metric = metric;
   if (status !== undefined) patch.status = status;
   if (color !== undefined) patch.color = color;
+  if (reply !== undefined) {
+    patch.add_reply = {
+      text: reply,
+      ...(label ? { author: label } : {}),
+    };
+  }
+  if (flags.resolve) patch.resolved = true;
+  if (flags.reopen) patch.resolved = false;
 
-  const updateInput: UpdateElementInput = {
-    tile_key: tile,
-    range_key: range,
-    ...(optNumFlag(flags, 'x') !== undefined ? { bounds_left: optNumFlag(flags, 'x') } : {}),
-    ...(optNumFlag(flags, 'y') !== undefined ? { bounds_top: optNumFlag(flags, 'y') } : {}),
-    ...(optNumFlag(flags, 'w') !== undefined || optNumFlag(flags, 'width') !== undefined
-      ? { bounds_width: optNumFlag(flags, 'w') ?? optNumFlag(flags, 'width') }
-      : {}),
-    ...(optNumFlag(flags, 'h') !== undefined || optNumFlag(flags, 'height') !== undefined
-      ? { bounds_height: optNumFlag(flags, 'h') ?? optNumFlag(flags, 'height') }
-      : {}),
-    ...(title !== undefined ? { element_title: title } : {}),
-    ...(Object.keys(patch).length > 0 ? { block_patch: patch } : {}),
-  };
-
-  const store = new VectorPlaceStore({ database: strFlag(flags, 'db') });
+  const store = new VectorPlaceStore({
+    database: strFlag(flags, 'db'),
+    nodeLabel: label,
+  });
   await store.init();
   try {
+    if ((!tile || !range) && targetId) {
+      const match =
+        store.getElementById(targetId) ??
+        store.getAllElements().find((el) => extractBlockMeta(el.primitives)?.node_id === targetId);
+      if (!match) {
+        console.error(`Element not found for --id "${targetId}".`);
+        process.exit(1);
+      }
+      tile = match.tile_key;
+      range = match.range_key;
+    }
+
+    const updateInput: UpdateElementInput = {
+      tile_key: tile!,
+      range_key: range!,
+      ...(optNumFlag(flags, 'x') !== undefined ? { bounds_left: optNumFlag(flags, 'x') } : {}),
+      ...(optNumFlag(flags, 'y') !== undefined ? { bounds_top: optNumFlag(flags, 'y') } : {}),
+      ...(optNumFlag(flags, 'w') !== undefined || optNumFlag(flags, 'width') !== undefined
+        ? { bounds_width: optNumFlag(flags, 'w') ?? optNumFlag(flags, 'width') }
+        : {}),
+      ...(optNumFlag(flags, 'h') !== undefined || optNumFlag(flags, 'height') !== undefined
+        ? { bounds_height: optNumFlag(flags, 'h') ?? optNumFlag(flags, 'height') }
+        : {}),
+      ...(title !== undefined ? { element_title: title } : {}),
+      ...(Object.keys(patch).length > 0 ? { block_patch: patch } : {}),
+    };
+
     const res = await store.updateElement(updateInput);
     if (flags.json) {
       console.log(JSON.stringify(res, null, 2));

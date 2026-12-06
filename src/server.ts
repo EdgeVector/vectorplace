@@ -2,21 +2,34 @@ import { existsSync, readFileSync } from 'node:fs';
 import { extname, resolve } from 'node:path';
 import { AppApiError } from '@lastdb/app-sdk';
 import {
+  buildArrowElement,
   buildCardElement,
   buildFrameElement,
+  buildPinElement,
   buildStickyElement,
 } from './blocks.ts';
 import { parseAndLayoutMermaid } from './mermaid.ts';
 import {
+  isPortSide,
   MAX_ELEMENT_SPAN,
   MAX_FRAME_SPAN,
   MAX_PRIMITIVES_BYTES,
+  sanitizePinReplies,
+  sanitizeReactions,
   STAMP_PRESETS,
   TILE_SIZE,
+  type CanvasElement,
   type CardStatus,
   type NewElementInput,
+  type PortSide,
 } from './model.ts';
-import type { CanvasEvent, UpdateElementInput, VectorPlaceStore } from './store.ts';
+import type {
+  BatchDeleteTarget,
+  BatchErrorItem,
+  CanvasEvent,
+  UpdateElementInput,
+  VectorPlaceStore,
+} from './store.ts';
 
 const PUBLIC_DIR = resolve(import.meta.dir, '../public');
 
@@ -71,15 +84,85 @@ function asOptionalString(val: unknown): string | undefined {
   return typeof val === 'string' ? val : undefined;
 }
 
-function normalizeElementPayload(raw: unknown): NewElementInput {
+function asOptionalBoolean(val: unknown): boolean | undefined {
+  if (typeof val === 'boolean') return val;
+  return undefined;
+}
+
+function asOptionalPort(val: unknown): PortSide | undefined {
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (isPortSide(trimmed)) return trimmed;
+  }
+  return undefined;
+}
+
+function portCoords(el: CanvasElement, side: PortSide): { x: number; y: number } {
+  switch (side) {
+    case 'top':
+      return { x: el.bounds_left + el.bounds_width / 2, y: el.bounds_top };
+    case 'bottom':
+      return { x: el.bounds_left + el.bounds_width / 2, y: el.bounds_top + el.bounds_height };
+    case 'left':
+      return { x: el.bounds_left, y: el.bounds_top + el.bounds_height / 2 };
+    case 'right':
+      return { x: el.bounds_left + el.bounds_width, y: el.bounds_top + el.bounds_height / 2 };
+  }
+}
+
+function inferPorts(
+  fromEl: CanvasElement,
+  toEl: CanvasElement,
+  fromPort?: PortSide,
+  toPort?: PortSide,
+): { fromPort: PortSide; toPort: PortSide } {
+  const fcx = fromEl.bounds_left + fromEl.bounds_width / 2;
+  const fcy = fromEl.bounds_top + fromEl.bounds_height / 2;
+  const tcx = toEl.bounds_left + toEl.bounds_width / 2;
+  const tcy = toEl.bounds_top + toEl.bounds_height / 2;
+  const dx = tcx - fcx;
+  const dy = tcy - fcy;
+  if (Math.abs(dx) >= Math.abs(dy)) {
+    return {
+      fromPort: fromPort ?? (dx >= 0 ? 'right' : 'left'),
+      toPort: toPort ?? (dx >= 0 ? 'left' : 'right'),
+    };
+  }
+  return {
+    fromPort: fromPort ?? (dy >= 0 ? 'bottom' : 'top'),
+    toPort: toPort ?? (dy >= 0 ? 'top' : 'bottom'),
+  };
+}
+
+function batchResultHttpStatus(
+  status: 'applied' | 'pending' | 'partial' | 'refused',
+  errors: BatchErrorItem[],
+): number {
+  if (status === 'applied') return 200;
+  if (status === 'pending') return 202;
+  if (status === 'partial') return 207;
+  const hasForbidden = errors.some(
+    (e) => e.status === 403 || e.code === 'permission_denied' || e.code === 'not_record_creator',
+  );
+  if (hasForbidden) return 403;
+  const hasConflict = errors.some((e) => e.status === 409 || e.code === 'conflict');
+  if (hasConflict) return 409;
+  const hasNotFound = errors.some((e) => e.status === 404 || e.code === 'not_found');
+  if (hasNotFound) return 404;
+  return 400;
+}
+
+function normalizeElementPayload(raw: unknown, store: VectorPlaceStore): NewElementInput {
   if (!raw || typeof raw !== 'object') {
     throw new Error('Element payload must be a JSON object.');
   }
   const body = raw as Record<string, unknown>;
   if (body.block !== undefined) {
     const block = String(body.block);
-    const x = asFiniteNumber(body.x) ?? asFiniteNumber(body.bounds_left) ?? 0;
-    const y = asFiniteNumber(body.y) ?? asFiniteNumber(body.bounds_top) ?? 0;
+    const rawX = asFiniteNumber(body.x) ?? asFiniteNumber(body.bounds_left);
+    const rawY = asFiniteNumber(body.y) ?? asFiniteNumber(body.bounds_top);
+    const x = rawX ?? 0;
+    const y = rawY ?? 0;
     const width =
       asFiniteNumber(body.width) ??
       asFiniteNumber(body.w) ??
@@ -91,8 +174,10 @@ function normalizeElementPayload(raw: unknown): NewElementInput {
     const title = asOptionalString(body.title) ?? asOptionalString(body.element_title);
     const color = asOptionalString(body.color);
     const author_label = asOptionalString(body.author_label);
+    const element_id = asOptionalString(body.element_id);
 
     if (block === 'sticky') {
+      const reactions = sanitizeReactions(body.reactions);
       return buildStickyElement({
         x,
         y,
@@ -100,12 +185,16 @@ function normalizeElementPayload(raw: unknown): NewElementInput {
         body: asOptionalString(body.body) ?? asOptionalString(body.text) ?? '',
         ...(title !== undefined ? { title } : {}),
         ...(color !== undefined ? { color } : {}),
+        ...(reactions !== undefined ? { reactions } : {}),
         ...(author_label !== undefined ? { author_label } : {}),
+        ...(element_id !== undefined ? { element_id } : {}),
       });
     }
     if (block === 'card') {
       const subtitle = asOptionalString(body.subtitle) ?? asOptionalString(body.body);
       const node_id = asOptionalString(body.node_id);
+      const metric = asOptionalString(body.metric);
+      const reactions = sanitizeReactions(body.reactions);
       return buildCardElement({
         x,
         y,
@@ -116,7 +205,10 @@ function normalizeElementPayload(raw: unknown): NewElementInput {
         ...(typeof body.status === 'string' ? { status: body.status as CardStatus } : {}),
         ...(color !== undefined ? { color } : {}),
         ...(node_id !== undefined ? { node_id } : {}),
+        ...(metric !== undefined ? { metric } : {}),
+        ...(reactions !== undefined ? { reactions } : {}),
         ...(author_label !== undefined ? { author_label } : {}),
+        ...(element_id !== undefined ? { element_id } : {}),
       });
     }
     if (block === 'frame') {
@@ -128,6 +220,102 @@ function normalizeElementPayload(raw: unknown): NewElementInput {
         title: title ?? 'Frame',
         ...(color !== undefined ? { color } : {}),
         ...(author_label !== undefined ? { author_label } : {}),
+        ...(element_id !== undefined ? { element_id } : {}),
+      });
+    }
+    if (block === 'pin') {
+      const target_id = asOptionalString(body.target_id)?.trim() || undefined;
+      let rel_x = asFiniteNumber(body.rel_x);
+      let rel_y = asFiniteNumber(body.rel_y);
+      let pinX = rawX;
+      let pinY = rawY;
+      if (target_id) {
+        const targetEl = store.getElementById(target_id);
+        if (targetEl) {
+          if (pinX === undefined) {
+            const defaultRelX = rel_x ?? targetEl.bounds_width - 14;
+            pinX = targetEl.bounds_left + defaultRelX;
+          }
+          if (pinY === undefined) {
+            const defaultRelY = rel_y ?? -14;
+            pinY = targetEl.bounds_top + defaultRelY;
+          }
+          if (rel_x === undefined) rel_x = pinX - targetEl.bounds_left;
+          if (rel_y === undefined) rel_y = pinY - targetEl.bounds_top;
+        }
+      }
+      const pinAuthor =
+        author_label && author_label.trim().length > 0
+          ? author_label
+          : store.getInfo().node_label;
+      const resolved = asOptionalBoolean(body.resolved);
+      const replies = Array.isArray(body.replies) ? sanitizePinReplies(body.replies) : undefined;
+      return buildPinElement({
+        x: pinX ?? 0,
+        y: pinY ?? 0,
+        body: asOptionalString(body.body) ?? asOptionalString(body.text) ?? '',
+        ...(title !== undefined ? { title } : {}),
+        ...(color !== undefined ? { color } : {}),
+        ...(target_id !== undefined ? { target_id } : {}),
+        ...(rel_x !== undefined ? { rel_x } : {}),
+        ...(rel_y !== undefined ? { rel_y } : {}),
+        ...(resolved !== undefined ? { resolved } : {}),
+        ...(replies !== undefined ? { replies } : {}),
+        author_label: pinAuthor,
+        ...(element_id !== undefined ? { element_id } : {}),
+      });
+    }
+    if (block === 'arrow') {
+      const from_id = asOptionalString(body.from_id)?.trim() || undefined;
+      const to_id = asOptionalString(body.to_id)?.trim() || undefined;
+      let from_port = asOptionalPort(body.from_port);
+      let to_port = asOptionalPort(body.to_port);
+      let x1 = asFiniteNumber(body.x1);
+      let y1 = asFiniteNumber(body.y1);
+      let x2 = asFiniteNumber(body.x2);
+      let y2 = asFiniteNumber(body.y2);
+
+      const fromEl = from_id ? store.getElementById(from_id) : undefined;
+      const toEl = to_id ? store.getElementById(to_id) : undefined;
+      const needsCoords =
+        x1 === undefined || y1 === undefined || x2 === undefined || y2 === undefined;
+      if (needsCoords && fromEl && toEl) {
+        const inferred = inferPorts(fromEl, toEl, from_port, to_port);
+        from_port = inferred.fromPort;
+        to_port = inferred.toPort;
+      }
+      if ((x1 === undefined || y1 === undefined) && fromEl) {
+        const pt = portCoords(fromEl, from_port ?? 'right');
+        x1 = x1 ?? pt.x;
+        y1 = y1 ?? pt.y;
+      }
+      if ((x2 === undefined || y2 === undefined) && toEl) {
+        const pt = portCoords(toEl, to_port ?? 'left');
+        x2 = x2 ?? pt.x;
+        y2 = y2 ?? pt.y;
+      }
+
+      const label = asOptionalString(body.label) ?? asOptionalString(body.text);
+      const dashed = asOptionalBoolean(body.dashed);
+      const sw = asFiniteNumber(body.sw);
+      const arrow = asOptionalBoolean(body.arrow);
+      return buildArrowElement({
+        x1: x1 ?? x,
+        y1: y1 ?? y,
+        x2: x2 ?? (x1 ?? x) + 120,
+        y2: y2 ?? (y1 ?? y),
+        ...(from_id !== undefined ? { from_id } : {}),
+        ...(from_port !== undefined ? { from_port } : {}),
+        ...(to_id !== undefined ? { to_id } : {}),
+        ...(to_port !== undefined ? { to_port } : {}),
+        ...(label !== undefined ? { label } : {}),
+        ...(color !== undefined ? { color } : {}),
+        ...(dashed !== undefined ? { dashed } : {}),
+        ...(sw !== undefined ? { sw } : {}),
+        ...(arrow !== undefined ? { arrow } : {}),
+        ...(title !== undefined ? { title } : {}),
+        ...(author_label !== undefined ? { author_label } : {}),
+        ...(element_id !== undefined ? { element_id } : {}),
       });
     }
     throw new Error(`Unsupported block type: ${block}`);
@@ -156,8 +344,10 @@ export function startServer(store: VectorPlaceStore, options: ServerOptions = {}
 
       try {
         if (req.method === 'GET' && path === '/api/info') {
+          const info = store.getInfo();
           return json({
-            info: store.getInfo(),
+            version: info.version,
+            info,
             config: {
               tile_size: TILE_SIZE,
               max_element_span: MAX_ELEMENT_SPAN,
@@ -198,7 +388,7 @@ export function startServer(store: VectorPlaceStore, options: ServerOptions = {}
 
         if (req.method === 'POST' && path === '/api/elements') {
           const body = await req.json();
-          const input = normalizeElementPayload(body);
+          const input = normalizeElementPayload(body, store);
           const result = await store.createElement(input);
           return json(result, result.status === 'pending' ? 202 : 201);
         }
@@ -223,9 +413,33 @@ export function startServer(store: VectorPlaceStore, options: ServerOptions = {}
               400,
             );
           }
-          const items = body.elements.map((entry) => normalizeElementPayload(entry));
+          const items = body.elements.map((entry) => normalizeElementPayload(entry, store));
           const result = await store.createElementsBatch(items);
           return json(result, result.status === 'applied' ? 201 : 202);
+        }
+
+        if (req.method === 'PATCH' && path === '/api/elements/batch') {
+          const body = (await req.json()) as { updates?: UpdateElementInput[] };
+          if (!body || !Array.isArray(body.updates)) {
+            return json(
+              { error: { code: 'invalid_request', message: 'updates array is required' } },
+              400,
+            );
+          }
+          const result = await store.updateElementsBatch(body.updates);
+          return json(result, batchResultHttpStatus(result.status, result.errors));
+        }
+
+        if (req.method === 'DELETE' && path === '/api/elements/batch') {
+          const body = (await req.json()) as { targets?: BatchDeleteTarget[] };
+          if (!body || !Array.isArray(body.targets)) {
+            return json(
+              { error: { code: 'invalid_request', message: 'targets array is required' } },
+              400,
+            );
+          }
+          const result = await store.deleteElementsBatch(body.targets);
+          return json(result, batchResultHttpStatus(result.status, result.errors));
         }
 
         if (req.method === 'POST' && path === '/api/import/mermaid') {
