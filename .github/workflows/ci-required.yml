@@ -147,9 +147,21 @@ jobs:
           test -f "$source/lastdb_node/environments.json"
           printf 'LASTDB_SOURCE=%s\n' "$source" >> "$GITHUB_ENV"
       - name: Resolve ExeMem DEV relay
+        env:
+          LASTDB_DEV_ENVIRONMENTS_JSON: ${{ secrets.LASTDB_DEV_ENVIRONMENTS_JSON }}
         run: |
           set -euo pipefail
-          url="$(jq -r '.environments.dev.exemem_api' "$LASTDB_SOURCE/lastdb_node/environments.json")"
+          if [ -n "${LASTDB_DEV_ENVIRONMENTS_JSON:-}" ]; then
+            while IFS= read -r secret_val; do
+              [ -n "$secret_val" ] && printf '::add-mask::%s\n' "$secret_val"
+            done < <(jq -r '(.environments.dev // .) | [.exemem_api, .registry_index, .registry_api, .registry_list_key, .node_index, (.node_release_keys[]? // empty)] | .[] | strings' <<<"$LASTDB_DEV_ENVIRONMENTS_JSON")
+            url="$(jq -er '(.environments.dev // .).exemem_api' <<<"$LASTDB_DEV_ENVIRONMENTS_JSON")"
+            source_label="LASTDB_DEV_ENVIRONMENTS_JSON"
+          else
+            url="$(jq -er '.environments.dev.exemem_api' "$LASTDB_SOURCE/lastdb_node/environments.json")"
+            source_label="lastdb_node/environments.json"
+          fi
+          url="${url%/}"
           prod="$(jq -r '.environments.prod.exemem_api' "$LASTDB_SOURCE/lastdb_node/environments.json")"
           [[ "$url" =~ ^https://[a-z0-9]+\.execute-api\.[a-z0-9-]+\.amazonaws\.com$ ]]
           test "$url" != "$prod"
@@ -157,7 +169,7 @@ jobs:
             printf 'RELAY_URL=%s\n' "$url"
             printf 'LASTDB_RELAY_URL=%s\n' "$url"
           } >> "$GITHUB_ENV"
-          printf 'ExeMem DEV relay origin: `%s`\n' "$url" >> "$GITHUB_STEP_SUMMARY"
+          printf 'ExeMem DEV relay origin resolved from `%s`\n' "$source_label" >> "$GITHUB_STEP_SUMMARY"
       - name: Check out People 1.0.18 (release with --org/grant/invite)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
