@@ -15,6 +15,8 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
+import signal
 import subprocess
 import tempfile
 import time
@@ -32,13 +34,14 @@ from vectorplace_org_share import (
 
 
 @contextmanager
-def canvas_server(node, root, name):
+def canvas_server(node, root, name, *, crash=False):
     """Run the real managed VectorPlace server, including its People worker."""
     log = root / f"{name}-vectorplace.log"
     with log.open("wb") as output:
         process = subprocess.Popen(
             [str(apps_dir(node) / "bin" / APP), "serve", "--port", "0", "--no-open"],
             env=launcher_env(node), stdin=subprocess.DEVNULL, stdout=output, stderr=output,
+            start_new_session=True,
         )
         try:
             deadline = time.monotonic() + 45
@@ -54,13 +57,43 @@ def canvas_server(node, root, name):
                     detail=f"The managed VectorPlace server did not become ready (exit={process.poll()}).")
             yield address
         finally:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=15)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=5)
+            # The launcher can supervise Bun. Signal this exact owned group so
+            # a crash kills the server too, while its detached worker sees EOF.
+            try:
+                os.killpg(process.pid, signal.SIGKILL if crash else signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                process.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait(timeout=5)
+            await_worker_state(node, present=False)
+
+
+def await_worker_state(node, *, present):
+    """Observe only the exact owned-home worker; never emit process arguments."""
+    deadline = time.monotonic() + 45
+    home = str(node.home)
+    while time.monotonic() < deadline:
+        result = subprocess.run(["ps", "-x", "-o", "command="], capture_output=True,
+                                text=True, timeout=5)
+        require(result.returncode == 0, "invitation_worker_observer")
+        found = False
+        for line in result.stdout.splitlines():
+            try:
+                arguments = shlex.split(line)
+            except ValueError:
+                continue
+            if home in arguments and all(part in arguments for part in (
+                    "invitation", "process", "--watch", "--exit-on-stdin-close")):
+                found = True
+                break
+        if found == present:
+            return
+        time.sleep(0.25)
+    fail("invitation_worker_start" if present else "invitation_worker_shutdown",
+         "The exact owned-home People worker did not reach its expected lifecycle state.")
 
 
 def canvas_http(address, path, body=None):
@@ -99,7 +132,7 @@ def invitation_flow(publisher, invitee, root):
     install_vectorplace(invitee)
     no_cloud_account(invitee)
     request_id = str(uuid.uuid4())
-    with canvas_server(publisher, root, "invite-owner-create") as owner_url:
+    with canvas_server(publisher, root, "invite-owner-create", crash=True) as owner_url:
         active_before = canvas_http(owner_url, "/api/info")["info"]["database_id"]
         started = canvas_http(owner_url, "/api/invitations/create", {
             "requestId": request_id, "name": "People invitation canvas", "role": "submit",
@@ -113,7 +146,9 @@ def invitation_flow(publisher, invitee, root):
                 "invitation_create_preserves_active_canvas")
         vectorplace(publisher, "sticky", "--title", "People invitation proof", "--text",
                     "Canvas content delivered through a People invitation", "--db", database, "--json")
-    # A server restart must retain the same invitation, not create another grant or token.
+        await_worker_state(publisher, present=True)
+    # The first server was killed abruptly; its worker must stop before restart.
+    # Recovery retains the same invitation, never another grant or token.
     with canvas_server(publisher, root, "invite-owner-resume") as owner_url:
         resumed = await_invitation(owner_url, request_id, lambda value: isinstance(value.get("invitation"), str))
         require(resumed.get("invitation") == invitation, "invitation_create_resume")
@@ -142,6 +177,7 @@ def invitation_flow(publisher, invitee, root):
                     "invitation_join_resume")
     summary("### People invitations in VectorPlace\n\n"
             "- Managed publisher worker: **pass**\n"
+            "- Publisher SIGKILL stops its exact owned worker before restart: **pass**\n"
             "- Prepare an invitation without contact exchange: **pass**\n"
             "- Unpaid recipient joins through People: **pass**\n"
             "- Exact canvas opens with verified initial data: **pass**\n"
