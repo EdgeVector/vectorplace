@@ -250,6 +250,15 @@ function defaultMay(): DatabasesMay {
   };
 }
 
+function isCanvasSchema(schema: { name?: unknown; schema_name?: unknown; owner_app_id?: unknown }): boolean {
+  const name = String(schema.name ?? schema.schema_name ?? '');
+  if (schema.owner_app_id !== undefined && schema.owner_app_id !== null) {
+    return schema.owner_app_id === APP_ID && (name === 'Element' || name === ELEMENT_SCHEMA);
+  }
+  // Older metadata can use a canonical name, but a bare name proves no owner.
+  return name === ELEMENT_SCHEMA;
+}
+
 export class VectorPlaceStore {
   private db!: LastDbClient<string | undefined>;
   private rawTransport!: Transport;
@@ -487,10 +496,7 @@ export class VectorPlaceStore {
         action: 'schemas',
         ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
       });
-      const hasElement = (list.schemas ?? []).some((s) => {
-        const name = String(s.name ?? s.schema_name ?? '');
-        return name === ELEMENT_SCHEMA || name === 'Element';
-      });
+      const hasElement = (list.schemas ?? []).some(isCanvasSchema);
       if (hasElement) return true;
 
       if (!this.may.grant) {
@@ -1943,7 +1949,7 @@ export class VectorPlaceStore {
     const databaseId = String(database.id ?? database.databaseId ?? '');
     if (!databaseId) throw new Error('The new canvas has no database id.');
     const schemas = await this.db.databases({ action: 'schemas', database: databaseId });
-    if (!(schemas.schemas ?? []).some((schema) => ['Element', ELEMENT_SCHEMA].includes(String(schema.name ?? schema.schema_name ?? '')))) {
+    if (!(schemas.schemas ?? []).some(isCanvasSchema)) {
       await this.declareCanvasSchema(databaseId);
     }
     return database;
