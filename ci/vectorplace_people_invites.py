@@ -145,6 +145,9 @@ def invitation_flow(publisher, invitee, root, environment):
         database = hex32_id(prepared.get("databaseId"), "invitation_database")
         invitation = prepared["invitation"]
         require(prepared.get("role") == "submit", "invitation_default_role")
+        require(any(item.get("id") == database and item.get("name") == "People invitation canvas"
+                    for item in canvas_http(owner_url, "/api/canvases").get("canvases", [])),
+                "invitation_friendly_canvas_name")
         require(canvas_http(owner_url, "/api/info")["info"]["database_id"] == active_before,
                 "invitation_create_preserves_active_canvas")
         vectorplace(publisher, "sticky", "--title", "People invitation proof", "--text",
@@ -155,6 +158,9 @@ def invitation_flow(publisher, invitee, root, environment):
     with canvas_server(publisher, root, "invite-owner-resume") as owner_url:
         resumed = await_invitation(owner_url, request_id, lambda value: isinstance(value.get("invitation"), str))
         require(resumed.get("invitation") == invitation, "invitation_create_resume")
+        require(any(item.get("id") == database and item.get("name") == "People invitation canvas"
+                    for item in canvas_http(owner_url, "/api/canvases").get("canvases", [])),
+                "invitation_friendly_name_resume")
         with canvas_server(invitee, root, "invite-recipient") as joiner_url:
             preview = canvas_http(joiner_url, "/api/invitations/inspect", {"invitation": invitation})
             require(preview.get("databaseId") == database and preview.get("role") == "submit",
@@ -170,6 +176,8 @@ def invitation_flow(publisher, invitee, root, environment):
             require(received.get("databaseId") == database, "invitation_join_database")
             selected = canvas_http(joiner_url, "/api/canvases/select", {"database": database})
             require((selected.get("info") or {}).get("connection_state") == "ready", "invitation_canvas_ready")
+            require((selected.get("info") or {}).get("database_name") == "Invited canvas",
+                    "invitation_friendly_join_name")
             until("invitation_canvas_data",
                   lambda: any(item.get("element_title") == "People invitation proof"
                               for item in canvas_http(joiner_url, "/api/elements").get("elements", [])),
@@ -178,6 +186,9 @@ def invitation_flow(publisher, invitee, root, environment):
             resumed = canvas_http(joiner_url, "/api/invitations/status?operation=" + join_id)
             require(resumed.get("status") == "ready" and resumed.get("databaseId") == database,
                     "invitation_join_resume")
+            selected = canvas_http(joiner_url, "/api/canvases/select", {"database": database})
+            require((selected.get("info") or {}).get("database_name") == "Invited canvas",
+                    "invitation_friendly_join_name_resume")
     summary(f"### People invitations in VectorPlace on {environment.upper()}\n\n"
             "- Managed publisher worker: **pass**\n"
             "- Publisher SIGKILL stops its exact owned worker before restart: **pass**\n"

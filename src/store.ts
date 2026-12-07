@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -24,6 +24,7 @@ import {
   type WriteItem,
 } from '@lastdb/app-sdk';
 import manifest from '../lastdb-app.json';
+import { writePrivateJson } from './local-state.ts';
 import { updateBlockPrimitives } from './blocks.ts';
 import {
   APP_ID,
@@ -432,6 +433,36 @@ export class VectorPlaceStore {
     return { home, appData: this.appDataDir };
   }
 
+  private canvasLabelPaths(databaseId: string): string[] {
+    if (!/^[0-9a-f]{64}$/.test(databaseId) || !this.userHash) throw new Error('Canvas identity is unavailable.');
+    const path = (scope: string) => join(this.appDataDir, 'canvas-labels',
+      createHash('sha256').update(scope).digest('hex'), `${databaseId}.json`);
+    const identity = path(`identity:${this.userHash}`);
+    // Current launchers identify the selected home. Older runtimes can still
+    // keep local-only labels by identity; read that file after an upgrade too.
+    const home = process.env.LASTDB_HOME;
+    return home ? [path(`home:${home}`), identity] : [identity];
+  }
+
+  private canvasLabel(databaseId: string, fallback: string): string {
+    let paths: string[];
+    try { paths = this.canvasLabelPaths(databaseId); } catch { return fallback; }
+    for (const path of paths) {
+      try {
+        const value = JSON.parse(readFileSync(path, 'utf8'));
+        if (typeof value.name === 'string' && value.name.trim() && value.name.length <= 128) return value.name;
+      } catch { /* Older canvases use their native name until a local label is saved. */ }
+    }
+    return fallback;
+  }
+
+  rememberCanvasName(databaseId: string, name: string): void {
+    const label = name.trim();
+    if (!label || label.length > 128) throw new Error('Use a canvas name of 1 to 128 characters.');
+    if (this.canvasLabel(databaseId, '') !== label) writePrivateJson(this.canvasLabelPaths(databaseId)[0]!, { name: label });
+    if (this.databaseId === databaseId) this.databaseName = label;
+  }
+
   private defaultLabelForRole(): string {
     switch (this.role) {
       case 'owner':
@@ -478,7 +509,8 @@ export class VectorPlaceStore {
 
       if (matched) {
         this.databaseId = String(matched.id ?? matched.databaseId ?? this.databaseSelector ?? 'personal');
-        this.databaseName = String(matched.name ?? (matched.default ? 'Personal' : this.databaseId.slice(0, 12)));
+        this.databaseName = this.canvasLabel(this.databaseId,
+          String(matched.name ?? (matched.default ? 'Personal' : this.databaseId.slice(0, 12))));
         this.may = matched.may ?? defaultMay();
         this.role = this.roleFromDatabaseItem(matched);
       }
@@ -1853,7 +1885,7 @@ export class VectorPlaceStore {
     const canvases: CanvasSummary[] = (reply.databases ?? []).map((item) => {
       const isDefault = Boolean(item.default);
       const id = String(item.id ?? item.databaseId ?? (isDefault ? 'personal' : ''));
-      const name = String(item.name ?? (isDefault ? 'Personal' : id.slice(0, 12)));
+      const name = this.canvasLabel(id, String(item.name ?? (isDefault ? 'Personal' : id.slice(0, 12))));
       return {
         id,
         name,
@@ -1936,10 +1968,12 @@ export class VectorPlaceStore {
     if (!cleanName) {
       throw new Error('Canvas name is required.');
     }
+    if (cleanName.length > 128) throw new Error('Use a canvas name of at most 128 characters.');
     const reply = await this.db.databases(
-      { action: 'create', name: cleanName },
+      { action: 'create', name: `canvas-${requestId}` },
       { idempotencyKey: requestId },
     );
+    this.rememberCanvasName(String(reply.database.id ?? reply.database.databaseId), cleanName);
     return reply.database;
   }
 
@@ -1969,15 +2003,16 @@ export class VectorPlaceStore {
       throw new Error('Share link token is required.');
     }
     const cleanName = typeof name === 'string' && name.trim().length > 0 ? name.trim() : undefined;
+    if (cleanName && cleanName.length > 128) throw new Error('Use a canvas name of at most 128 characters.');
     const reply = await this.db.databases({
       action: 'accept',
       link: cleanLink,
-      ...(cleanName ? { name: cleanName } : {}),
     });
     const acceptedId = String(reply.database.id ?? reply.database.databaseId ?? cleanName ?? '');
     if (!acceptedId) {
       throw new Error('Accepted canvas reply did not include a database id.');
     }
+    if (cleanName) this.rememberCanvasName(acceptedId, cleanName);
     const switched = await this.selectCanvas(acceptedId);
     return {
       database: reply.database,

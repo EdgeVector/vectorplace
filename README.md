@@ -28,6 +28,7 @@ Running `vectorplace` with no arguments starts a local server (auto-picking an o
 ## Invite someone
 
 Open **Canvases & Join**, name your canvas, and choose **Create & copy invite**.
+Canvas titles can contain spaces and Unicode; local titles survive a restart.
 Send the People invitation to the person joining. They paste it into their own
 VectorPlace window, review the publisher identity, access and expiry, and press
 **Join**. Existing canvases have **Invite someone**.

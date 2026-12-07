@@ -1,7 +1,9 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { APP_API_ERROR_CODES, AppApiError, TransportError } from '@lastdb/app-sdk';
 import { PeopleError, peopleClient } from '@lastdb/people-client';
+import { writePrivateJson } from './local-state.ts';
 import type { VectorPlaceStore } from './store.ts';
 
 type Role = 'read' | 'submit' | 'write';
@@ -31,6 +33,7 @@ export class VectorPlaceInvitations {
   private readonly directory: string;
   private readonly running = new Map<string, Promise<unknown>>();
   private readonly failures = new Map<string, string>();
+  private readonly diagnostics = new Map<string, NonNullable<PeopleStatus['diagnostic']>>();
   private worker?: { stop(): void; readonly error?: Error };
   private workerError?: string;
   private stopped = false;
@@ -78,17 +81,7 @@ export class VectorPlaceInvitations {
   }
 
   private save(intent: Intent): void {
-    const path = this.path(intent.requestId);
-    const temporary = `${path}.${randomUUID()}.tmp`;
-    const file = openSync(temporary, 'wx', 0o600);
-    try {
-      writeFileSync(file, JSON.stringify(intent));
-      fsyncSync(file);
-    } finally { closeSync(file); }
-    renameSync(temporary, path);
-    const directory = openSync(this.directory, 'r');
-    try { fsyncSync(directory); }
-    finally { closeSync(directory); }
+    writePrivateJson(this.path(intent.requestId), intent);
   }
 
   private intents(): Intent[] {
@@ -118,6 +111,8 @@ export class VectorPlaceInvitations {
     const running = this.running.get(intent.requestId);
     if (running) return running;
     this.failures.delete(intent.requestId);
+    this.diagnostics.delete(intent.requestId);
+    let action = 'recover_status';
     const operation = (async () => {
       // People uses the caller's UUID as its durable operation ID.
       try {
@@ -126,17 +121,28 @@ export class VectorPlaceInvitations {
       } catch { /* No People operation yet; resume the same create below. */ }
       if (this.stopped) return;
       if (!intent.databaseId) {
+        action = 'prepare_canvas';
         const canvas = await this.store.createInvitationCanvas(intent.name ?? '', intent.requestId);
         intent.databaseId = String(canvas.id ?? canvas.databaseId);
+        action = 'save_handle';
         this.save(intent);
       }
       if (this.stopped) return;
+      action = 'create_invitation';
       await this.client.createInvite(intent.databaseId, {
         requestId: intent.requestId, role: intent.role ?? 'submit', appId: 'vectorplace',
       });
     })().catch((error) => {
       this.failures.set(intent.requestId, error instanceof PeopleError ? error.message :
         'Invitation preparation needs attention in People. Retry to resume this request.');
+      const codes: readonly string[] = APP_API_ERROR_CODES;
+      this.diagnostics.set(intent.requestId, {
+        phase: 'preparing', action,
+        httpStatus: error instanceof AppApiError ? error.status : 0,
+        reason: error instanceof AppApiError ? (codes.includes(error.code) ? error.code : 'native_refusal') :
+          error instanceof TransportError ? 'native_transport' : error instanceof PeopleError ? 'people_command' :
+          error instanceof TypeError ? 'type_error' : 'local_state_error',
+      });
     }).finally(() => { this.running.delete(intent.requestId); });
     this.running.set(intent.requestId, operation);
     return operation;
@@ -144,6 +150,7 @@ export class VectorPlaceInvitations {
 
   create(input: { requestId: string; name?: string; databaseId?: string; role?: Role }): InvitationView {
     if (!input.name?.trim() && !input.databaseId?.trim()) throw new Error('Choose a canvas or enter a name.');
+    if ((input.name?.trim().length ?? 0) > 128) throw new Error('Use a canvas name of at most 128 characters.');
     const role = input.role ?? 'submit';
     if (!['read', 'submit', 'write'].includes(role)) throw new Error('Choose view, propose, or edit access.');
     const intent = this.remember({
@@ -160,13 +167,16 @@ export class VectorPlaceInvitations {
   }
 
   async join(input: { requestId: string; invitation: string; name?: string }): Promise<InvitationView> {
+    const name = input.name?.trim() || 'Shared canvas';
+    if (name.length > 128) throw new Error('Use a canvas name of at most 128 characters.');
     const intent = this.remember({
       requestId: input.requestId, direction: 'join', createdAt: Date.now(),
-      ...(input.name?.trim() ? { name: input.name.trim() } : {}),
+      name,
     });
     const receipt = await this.client.joinInvite(input.invitation, {
-      requestId: intent.requestId, name: intent.name, appId: 'vectorplace',
+      requestId: intent.requestId, name: `canvas-${intent.requestId}`, appId: 'vectorplace',
     });
+    this.store.rememberCanvasName(receipt.databaseId, intent.name!);
     return { ...receipt, direction: 'join', canvasName: intent.name };
   }
 
@@ -177,6 +187,7 @@ export class VectorPlaceInvitations {
       role: intent.role,
       status: this.failures.has(intent.requestId) ? 'failed' : 'preparing',
       ...(this.failures.has(intent.requestId) ? { error: this.failures.get(intent.requestId) } : {}),
+      ...(this.diagnostics.has(intent.requestId) ? { diagnostic: this.diagnostics.get(intent.requestId) } : {}),
     };
   }
 
@@ -185,6 +196,7 @@ export class VectorPlaceInvitations {
     if (this.running.has(id)) return this.pending(intent);
     try {
       const receipt = await this.client.getInviteStatus(id);
+      if (intent.direction === 'join') this.store.rememberCanvasName(receipt.databaseId, intent.name || 'Shared canvas');
       return { ...receipt, direction: intent.direction, canvasName: intent.name };
     } catch {
       return {
