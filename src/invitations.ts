@@ -33,6 +33,7 @@ export class VectorPlaceInvitations {
   private readonly failures = new Map<string, string>();
   private worker?: { stop(): void; readonly error?: Error };
   private workerError?: string;
+  private stopped = false;
 
   constructor(private readonly store: VectorPlaceStore) {
     const paths = store.getRuntimePaths();
@@ -48,13 +49,20 @@ export class VectorPlaceInvitations {
     } catch {
       this.workerError = 'People could not start. Upgrade People to use invitations.';
     }
-    // A create contains no secret: its saved request can resume after a server restart.
-    for (const intent of this.intents()) {
-      if (intent.direction === 'create') this.resumeCreate(intent);
-    }
+    // A create contains no secret. Bound recovery so long histories do not
+    // start one native app session for every saved handle at the same time.
+    const intents = this.intents().filter((intent) => intent.direction === 'create').values();
+    const recover = async () => {
+      while (!this.stopped) {
+        const next = intents.next();
+        if (next.done) return;
+        await this.resumeCreate(next.value);
+      }
+    };
+    for (let index = 0; index < 4; index += 1) void recover();
   }
 
-  stop(): void { this.worker?.stop(); }
+  stop(): void { this.stopped = true; this.worker?.stop(); }
 
   private path(id: string): string {
     if (!UUID.test(id)) throw new Error('An invitation request needs a UUID.');
@@ -106,8 +114,9 @@ export class VectorPlaceInvitations {
     return existing;
   }
 
-  private resumeCreate(intent: Intent, retryFailed = false): void {
-    if (this.running.has(intent.requestId)) return;
+  private resumeCreate(intent: Intent, retryFailed = false): Promise<unknown> {
+    const running = this.running.get(intent.requestId);
+    if (running) return running;
     this.failures.delete(intent.requestId);
     const operation = (async () => {
       // People uses the caller's UUID as its durable operation ID.
@@ -115,11 +124,13 @@ export class VectorPlaceInvitations {
         const existing = await this.client.getInviteStatus(intent.requestId);
         if (!(retryFailed && existing.status === 'failed' && existing.retryable === true)) return;
       } catch { /* No People operation yet; resume the same create below. */ }
+      if (this.stopped) return;
       if (!intent.databaseId) {
         const canvas = await this.store.createInvitationCanvas(intent.name ?? '', intent.requestId);
         intent.databaseId = String(canvas.id ?? canvas.databaseId);
         this.save(intent);
       }
+      if (this.stopped) return;
       await this.client.createInvite(intent.databaseId, {
         requestId: intent.requestId, role: intent.role ?? 'submit', appId: 'vectorplace',
       });
@@ -128,6 +139,7 @@ export class VectorPlaceInvitations {
         'Invitation preparation needs attention in People. Retry to resume this request.');
     }).finally(() => { this.running.delete(intent.requestId); });
     this.running.set(intent.requestId, operation);
+    return operation;
   }
 
   create(input: { requestId: string; name?: string; databaseId?: string; role?: Role }): InvitationView {
