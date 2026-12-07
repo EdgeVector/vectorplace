@@ -165,12 +165,16 @@ def _runtime_dev_exemem_api():
 
 
 def require_dev_only():
-    relay = (os.environ.get("LASTDB_RELAY_URL") or os.environ.get("RELAY_URL") or "").strip().rstrip("/")
+    for name in ("LASTDB_ENV", "LASTDB_RELAY_URL", "LASTDB_PROD_RELAY_URL", "LASTDB_DEV_LOCAL_RELAY"):
+        require(not os.environ.get(name), "recipient_environment_override_refused",
+                detail=f"Remove {name}; the unpaid recipient must use invitation-provided routing.")
+    # RELAY_URL selects the safety check only; it does not override native routing.
+    relay = (os.environ.get("RELAY_URL") or "").strip().rstrip("/")
     require(bool(re.fullmatch(r"https://[a-z0-9]+\.execute-api\.[a-z0-9-]+\.amazonaws\.com", relay)), "dev_relay_missing",
-            detail="LASTDB_RELAY_URL/RELAY_URL must be the ExeMem DEV HTTPS origin")
+            detail="RELAY_URL must be the ExeMem DEV HTTPS origin")
     runtime_dev = _runtime_dev_exemem_api()
     require(runtime_dev == relay, "relay_not_runtime_dev",
-            detail="LASTDB_RELAY_URL must match LASTDB_DEV_ENVIRONMENTS_JSON exemem_api")
+            detail="RELAY_URL must match LASTDB_DEV_ENVIRONMENTS_JSON exemem_api")
     # PROD stays in the compiled profile; DEV was removed in lastdb #2269.
     source = os.environ.get("LASTDB_SOURCE")
     require(bool(source), "lastdb_source_missing")
@@ -183,10 +187,6 @@ def require_dev_only():
     prod_api = prod["exemem_api"].strip().rstrip("/")
     require(relay != prod_api, "relay_matches_prod",
             detail="refusing to run VectorPlace Org sharing against PROD ExeMem")
-    override = (os.environ.get("LASTDB_PROD_RELAY_URL") or "").strip().rstrip("/")
-    if override:
-        require(relay != override, "prod_relay_forbidden",
-                detail="refusing to run VectorPlace Org sharing against PROD ExeMem")
 
 
 def publisher_provisioning():
