@@ -163,7 +163,7 @@ def _runtime_dev_exemem_api():
 
 def require_dev_only():
     relay = (os.environ.get("LASTDB_RELAY_URL") or os.environ.get("RELAY_URL") or "").strip().rstrip("/")
-    require(relay.startswith("https://") and "amazonaws.com" in relay, "dev_relay_missing",
+    require(bool(re.fullmatch(r"https://[a-z0-9]+\.execute-api\.[a-z0-9-]+\.amazonaws\.com", relay)), "dev_relay_missing",
             detail="LASTDB_RELAY_URL/RELAY_URL must be the ExeMem DEV HTTPS origin")
     runtime_dev = _runtime_dev_exemem_api()
     require(runtime_dev == relay, "relay_not_runtime_dev",
