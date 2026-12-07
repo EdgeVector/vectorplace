@@ -3,6 +3,8 @@
 
 One fresh enrolled publisher and one unpaid recipient exercise the real managed
 app sessions, generic cloud mailbox and ordinary publisher-signed grants.
+The trusted private ExeMem operation provisions the publisher's paid DEV account;
+public app CI does not receive that authority or claim this cloud proof passed.
 """
 from __future__ import annotations
 
@@ -186,9 +188,25 @@ def require_dev_only():
                 detail="refusing to run VectorPlace Org sharing against PROD ExeMem")
 
 
+def provisioning_hook():
+    require(os.environ.get("GITHUB_REPOSITORY") == "EdgeVector/exemem-infra"
+            and os.environ.get("GITHUB_REF") == "refs/heads/main", "trusted_dev_operation_required")
+    hook = Path(os.environ.get("LASTDB_CI_PUBLISHER_PROVISION") or "")
+    require(hook.is_absolute() and hook.is_file() and os.access(hook, os.X_OK),
+            "dev_publisher_provision_hook_missing")
+    return hook
+
+
+def provision(hook, action, account):
+    result = subprocess.run([str(hook), action, account], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
+    require(result.returncode == 0, f"dev_publisher_{action}_failed")
+
+
 def main():
     require_ci()
     require_dev_only()
+    hook = provisioning_hook()
     os.environ.setdefault("PEOPLE_DIRECT_DAEMON_LOG", "daemon.log")
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -209,10 +227,15 @@ def main():
             require("mailbox" in publisher.call("/api/version").get("extensions", []),
                     "mailbox_release_required")
             connect(programs, publisher)
-            install_people(publisher, people_root())
-            install_vectorplace(publisher)
-            with running(invitee):
-                invitation_flow(publisher, invitee, root)
+            try:
+                provision(hook, "provision", publisher.account)
+                install_people(publisher, people_root())
+                install_vectorplace(publisher)
+                with running(invitee):
+                    invitation_flow(publisher, invitee, root)
+            finally:
+                # Provision can fail after a partial write; cleanup must still run.
+                provision(hook, "cleanup", publisher.account)
     report("Managed app servers and generated daemons stopped; temporary homes removed.")
 
 
