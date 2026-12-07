@@ -11,6 +11,7 @@ hide a failure beyond the bounded sync waits.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 from pathlib import Path
@@ -271,15 +272,39 @@ def grant_role(publisher, database, person, role):
     report(f"Granted `{role}` to `{person}`.")
 
 
-def handoff(publisher, member, database, person, publisher_key, local_name, role, key):
-    receipt = people(publisher, "invite", database, key)
-    consent = receipt.get("consent")
-    if (receipt.get("databaseId") != database or receipt.get("publisher") != publisher_key
-            or not isinstance(consent, str) or not consent.startswith("people-consent-v1.")):
-        fail("invite", f"person={person} keys/consent mismatch")
-    accepted = people(member, "db", "accept", "--publisher", publisher_key, "--name", local_name,
-                      stdin=consent)
-    if accepted.get("id") != database or accepted.get("default") is not False:
+def decode_open_link(link):
+    """Decode the JSON payload of a `lastdb-read-v1.` open share link."""
+    if not isinstance(link, str) or not link.startswith("lastdb-read-v1."):
+        fail("invite", "open link missing lastdb-read-v1 prefix")
+    body = link[len("lastdb-read-v1."):]
+    require(bool(body), "invite", detail="empty open link payload")
+    padded = body + "=" * (-len(body) % 4)
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")))
+    except (ValueError, UnicodeError) as error:
+        fail("invite", f"invalid open link encoding: {error}")
+    require(isinstance(payload, dict), "invite", detail="open link payload must be a JSON object")
+    return payload
+
+
+def handoff(publisher, member, database, person, publisher_key, local_name, role):
+    # `people invite` currently shells out to `lastdb share contact` on
+    # LASTDB_HOME inside macOS Seatbelt (`lastdb#2271`) and hits EPERM. Mint and
+    # accept via `lastdb share link` / `share accept` directly on the owner
+    # socket, then confirm the accepted role through `people db show`.
+    minted = publisher.programs.command(publisher.home, ["share", "link", database], timeout=30)
+    link = minted.get("link")
+    if minted.get("databaseId") != database or not isinstance(link, str):
+        fail("invite", f"person={person} keys/link mismatch")
+    decoded = decode_open_link(link)
+    if (decoded.get("database") != database or decoded.get("publisher") != publisher_key
+            or decoded.get("environment") != "dev"):
+        fail("invite", f"person={person} link identity/environment mismatch")
+    accepted = member.programs.command(
+        member.home, ["share", "accept", "--link", link, "--name", local_name], timeout=30
+    )
+    accepted_db = accepted.get("database") if isinstance(accepted.get("database"), dict) else accepted
+    if accepted_db.get("id") != database or accepted_db.get("default") is not False:
         fail("accept", f"person={person} id/default mismatch")
     until(f"role_{person}", lambda: people(member, "db", "show", database),
           lambda shown: (shown.get("database") or {}).get("role") == role)
@@ -400,23 +425,46 @@ def reader_refused(reader, database):
     report("Reader write was refused and left no Reader sticky on the canvas.")
 
 
+def _runtime_dev_exemem_api():
+    """DEV exemem_api from LASTDB_DEV_ENVIRONMENTS_JSON (flat or environments.dev)."""
+    raw = (os.environ.get("LASTDB_DEV_ENVIRONMENTS_JSON") or "").strip()
+    require(bool(raw), "dev_relay_missing",
+            detail="LASTDB_DEV_ENVIRONMENTS_JSON not visible to this repo")
+    doc = json.loads(raw)
+    require(isinstance(doc, dict), "dev_environments_shape")
+    envs = doc.get("environments")
+    if isinstance(envs, dict) and isinstance(envs.get("dev"), dict):
+        entry = envs["dev"]
+    else:
+        entry = doc
+    api = entry.get("exemem_api") if isinstance(entry, dict) else None
+    require(isinstance(api, str) and api.strip(), "dev_exemem_missing")
+    return api.strip().rstrip("/")
+
+
 def require_dev_only():
-    relay = os.environ.get("LASTDB_RELAY_URL") or os.environ.get("RELAY_URL") or ""
+    relay = (os.environ.get("LASTDB_RELAY_URL") or os.environ.get("RELAY_URL") or "").strip().rstrip("/")
     require(relay.startswith("https://") and "amazonaws.com" in relay, "dev_relay_missing",
             detail="LASTDB_RELAY_URL/RELAY_URL must be the ExeMem DEV HTTPS origin")
-    prod = os.environ.get("LASTDB_PROD_RELAY_URL", "https://jdsx4ixk2i.execute-api.us-west-2.amazonaws.com")
-    require(relay.rstrip("/") != prod.rstrip("/"), "prod_relay_forbidden",
-            detail="refusing to run VectorPlace Org sharing against PROD ExeMem")
-    # Compiled profile must also name the same DEV endpoint when present.
+    runtime_dev = _runtime_dev_exemem_api()
+    require(runtime_dev == relay, "relay_not_runtime_dev",
+            detail="LASTDB_RELAY_URL must match LASTDB_DEV_ENVIRONMENTS_JSON exemem_api")
+    # PROD stays in the compiled profile; DEV was removed in lastdb #2269.
     source = os.environ.get("LASTDB_SOURCE")
-    if source:
-        profile = Path(source) / "lastdb_node/environments.json"
-        require(profile.is_file(), "compiled_profile_missing")
-        endpoints = json.loads(profile.read_text(encoding="utf-8"))["environments"]
-        require(endpoints["dev"]["exemem_api"].rstrip("/") == relay.rstrip("/"),
-                "relay_not_compiled_dev")
-        require(endpoints["prod"]["exemem_api"].rstrip("/") != relay.rstrip("/"),
-                "relay_matches_prod")
+    require(bool(source), "lastdb_source_missing")
+    profile = Path(source) / "lastdb_node/environments.json"
+    require(profile.is_file(), "compiled_profile_missing")
+    endpoints = json.loads(profile.read_text(encoding="utf-8"))["environments"]
+    prod = endpoints.get("prod") if isinstance(endpoints, dict) else None
+    require(isinstance(prod, dict) and isinstance(prod.get("exemem_api"), str) and prod["exemem_api"].strip(),
+            "prod_profile_missing")
+    prod_api = prod["exemem_api"].strip().rstrip("/")
+    require(relay != prod_api, "relay_matches_prod",
+            detail="refusing to run VectorPlace Org sharing against PROD ExeMem")
+    override = (os.environ.get("LASTDB_PROD_RELAY_URL") or "").strip().rstrip("/")
+    if override:
+        require(relay != override, "prod_relay_forbidden",
+                detail="refusing to run VectorPlace Org sharing against PROD ExeMem")
 
 
 def require_ci():
@@ -459,8 +507,8 @@ def share(programs, root, publisher, writer, reader):
            "--contact", str(root / "reader.contact"))
     grant_role(publisher, database, "Writer", "write")
     grant_role(publisher, database, "Reader", "read")
-    handoff(publisher, writer, database, "Writer", publisher_key, org_name, "write", writer_key)
-    handoff(publisher, reader, database, "Reader", publisher_key, org_name, "read", reader_key)
+    handoff(publisher, writer, database, "Writer", publisher_key, org_name, "write")
+    handoff(publisher, reader, database, "Reader", publisher_key, org_name, "read")
 
     sticky_range = publisher_edits(publisher, database)
     timings["publisher_sticky_to_writer_s"] = wait_range(
@@ -514,7 +562,10 @@ def main():
     args = parser.parse_args()
 
     programs = Programs(args.bin_dir.resolve(strict=True), args.version, dict(os.environ))
-    with tempfile.TemporaryDirectory(prefix="vp-org-", dir=os.environ.get("RUNNER_TEMP") or "/tmp") as temporary:
+    temp_root = os.environ.get("RUNNER_TEMP") or "/tmp"
+    if len(temp_root.encode()) > 45:
+        temp_root = "/tmp"
+    with tempfile.TemporaryDirectory(prefix="vp-org-", dir=temp_root) as temporary:
         root = Path(temporary).resolve()
         (root / "apps").mkdir(mode=0o700)
         os.environ["LASTDB_APPS_ROOT"] = str(root / "apps")
