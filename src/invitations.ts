@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { peopleClient } from '@lastdb/people-client';
 import type { VectorPlaceStore } from './store.ts';
@@ -72,8 +72,15 @@ export class VectorPlaceInvitations {
   private save(intent: Intent): void {
     const path = this.path(intent.requestId);
     const temporary = `${path}.${randomUUID()}.tmp`;
-    writeFileSync(temporary, JSON.stringify(intent), { mode: 0o600, flag: 'wx' });
+    const file = openSync(temporary, 'wx', 0o600);
+    try {
+      writeFileSync(file, JSON.stringify(intent));
+      fsyncSync(file);
+    } finally { closeSync(file); }
     renameSync(temporary, path);
+    const directory = openSync(this.directory, 'r');
+    try { fsyncSync(directory); }
+    finally { closeSync(directory); }
   }
 
   private intents(): Intent[] {

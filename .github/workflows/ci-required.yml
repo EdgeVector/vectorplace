@@ -17,6 +17,8 @@ name: ci-required
 # not build LastDB; only reference_relay, a harness the release bundle does not
 # ship, is compiled from the LastDB source at the commit the release names.
 # The final job `ci-required` is the protected status name. Keep it verbatim.
+# `people-invites` also exercises the actual encrypted DEV cloud mailbox using
+# one fresh publisher and one unpaid recipient. It is a bounded functional flow.
 
 on:
   pull_request:
@@ -58,7 +60,7 @@ jobs:
       - name: Probe launcher command
         run: ./bin/vectorplace --version
       - name: Org-share recipe syntax
-        run: python3 -m py_compile ci/vectorplace_org_share.py
+        run: python3 -m py_compile ci/vectorplace_org_share.py ci/vectorplace_people_invites.py
 
   org-share:
     name: Org sharing on LastDB ${{ matrix.lastdb }}
@@ -247,18 +249,214 @@ jobs:
         run: |
           echo "::warning title=LastDB nightly::VectorPlace does not pass on the newest LastDB nightly. This does not block. If the stable job passes, report the behavior VectorPlace relies on to EdgeVector/lastdb, so it joins the app contract."
 
+  people-invites:
+    name: People invitations on ExeMem DEV
+    runs-on: macos-15
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Require Apple Silicon
+        run: |
+          set -euo pipefail
+          test "$(uname -s)" = Darwin
+          test "$(uname -m)" = arm64
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.3.10"
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - name: Install VectorPlace dependencies
+        run: bun install --frozen-lockfile
+      - name: Select the newest LastDB aarch64 release
+        id: lastdb
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Current releases ship only aarch64-apple-darwin. Never cargo-build.
+          tag="$(gh api 'repos/EdgeVector/lastdb/releases?per_page=30' \
+            --jq '[.[] | select(.draft == false and (.tag_name | test("^nightly-[0-9]{8}-[0-9a-f]{9}$")))
+                  | select(any(.assets[]; .name == "lastdb-aarch64-apple-darwin.tar.gz"))]
+                  | sort_by(.published_at) | last | .tag_name // empty')"
+          if [ -z "$tag" ]; then
+            echo "No published LastDB nightly with lastdb-aarch64-apple-darwin.tar.gz was found" >&2
+            exit 1
+          fi
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+          printf 'Selected LastDB nightly `%s`\n' "$tag" >> "$GITHUB_STEP_SUMMARY"
+      - name: Download and verify LastDB
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LASTDB_RELEASE: ${{ steps.lastdb.outputs.tag }}
+          TARGET: aarch64-apple-darwin
+        run: |
+          set -euo pipefail
+          tag="$LASTDB_RELEASE"
+          [[ "$tag" =~ ^nightly-[0-9]{8}-[0-9a-f]{9}$ ]]
+          release="$RUNNER_TEMP/lastdb-release"
+          mkdir -m 700 "$release"
+          gh release download "$tag" -R EdgeVector/lastdb -D "$release" \
+            -p "lastdb-$TARGET.tar.gz" -p "lastdb-$TARGET.manifest.json" -p SHA256SUMS.txt -p nightly.json
+          cd "$release"
+          grep -E "  (lastdb-$TARGET\.(tar\.gz|manifest\.json)|nightly\.json)\$" SHA256SUMS.txt > selected.sha256
+          test "$(wc -l < selected.sha256 | tr -d ' ')" -eq 3
+          shasum -a 256 --check --strict selected.sha256
+          manifest="lastdb-$TARGET.manifest.json"
+          bundle="$(shasum -a 256 "lastdb-$TARGET.tar.gz" | awk '{print $1}')"
+          test "$(jq -r .artifact.sha256 "$manifest")" = "$bundle"
+          test "$(jq -r .target "$manifest")" = "$TARGET"
+          source="$(jq -r .source_git_oid "$manifest")"
+          version="$(jq -r .version "$manifest")"
+          [[ "$source" =~ ^[0-9a-f]{40}$ ]]
+          test "${tag##*-}" = "${source:0:9}"
+          bin="$RUNNER_TEMP/lastdb-bin"
+          mkdir -m 700 "$bin"
+          tar -xzf "lastdb-$TARGET.tar.gz" -C "$bin" lastdb lastdbd
+          chmod 755 "$bin/lastdb" "$bin/lastdbd"
+          for name in lastdb lastdbd; do
+            expected="$(jq -r --arg name "$name" '.binaries[] | select(.name == $name) | .sha256' "$manifest")"
+            test "$(shasum -a 256 "$bin/$name" | awk '{print $1}')" = "$expected"
+            got="$("$bin/$name" --version)"
+            test "$got" = "$name $version"
+          done
+          {
+            printf 'LASTDB_BIN=%s\n' "$bin"
+            printf 'LASTDB_VERSION=%s\n' "$version"
+            printf 'LASTDB_SOURCE_COMMIT=%s\n' "$source"
+          } >> "$GITHUB_ENV"
+          {
+            printf 'LastDB nightly: `%s` (`%s`)\n\n' "$tag" "$version"
+            printf 'LastDB source: `%s`\n\n' "$source"
+            printf 'VectorPlace source: `%s`\n' "$GITHUB_SHA"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Check out LastDB source for the PROD endpoint profile
+        env:
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          # environments.json (prod only after lastdb #2269) — never cargo-build LastDB.
+          source="$RUNNER_TEMP/lastdb-source"
+          env -u GH_TOKEN -u GITHUB_TOKEN git clone --no-checkout --filter=blob:none \
+            https://github.com/EdgeVector/lastdb.git "$source"
+          git -C "$source" checkout --detach "$LASTDB_SOURCE_COMMIT"
+          test "$(git -C "$source" rev-parse HEAD)" = "$LASTDB_SOURCE_COMMIT"
+          test -f "$source/lastdb_node/environments.json"
+          printf 'LASTDB_SOURCE=%s\n' "$source" >> "$GITHUB_ENV"
+      - name: Resolve ExeMem DEV relay
+        env:
+          LASTDB_DEV_ENVIRONMENTS_JSON: ${{ secrets.LASTDB_DEV_ENVIRONMENTS_JSON }}
+        run: |
+          set -euo pipefail
+          # lastdb #2269 removed environments.dev; DEV endpoints arrive only via this secret.
+          if [ -z "${LASTDB_DEV_ENVIRONMENTS_JSON:-}" ]; then
+            echo "LASTDB_DEV_ENVIRONMENTS_JSON not visible to this repo" >&2
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          raw = json.loads(os.environ["LASTDB_DEV_ENVIRONMENTS_JSON"])
+          dev = (raw.get("environments") or {}).get("dev", raw)
+          prod = json.loads((Path(os.environ["LASTDB_SOURCE"]) / "lastdb_node/environments.json").read_text())["environments"]["prod"]
+          if not isinstance(dev, dict):
+              raise SystemExit("DEV profile must be an object")
+          collisions = []
+          for field in sorted(set(dev) | {"exemem_api", "registry_list_key", "node_release_keys"}):
+              value = dev.get(field)
+              present = value is not None and value != "" and value != []
+              baseline = prod.get(field)
+              if isinstance(value, str) and isinstance(baseline, str):
+                  collision = bool(value) and value.rstrip("/") == baseline.rstrip("/")
+              elif isinstance(value, list) and isinstance(baseline, list):
+                  collision = bool(set(str(item) for item in value) & set(str(item) for item in baseline))
+              else:
+                  collision = False
+              authorized_shared_key = field == "registry_list_key" and dev.get("registry_list_key_shared_with_prod") is True
+              print(f"DEV profile field={field} present={str(present).lower()} matches_prod={str(collision).lower()} authorized_shared_registry_key={str(authorized_shared_key).lower()}")
+              if collision and not authorized_shared_key:
+                  collisions.append(field)
+          if collisions:
+              raise SystemExit("DEV profile must use genuine DEV values; PROD collision in " + ", ".join(collisions))
+          PY
+          while IFS= read -r secret_val; do
+            [ -n "$secret_val" ] && printf '::add-mask::%s\n' "$secret_val"
+          done < <(jq -r '(.environments.dev // .) | [.exemem_api, .registry_index, .registry_api, .registry_list_key, .node_index, (.node_release_keys[]? // empty)] | .[] | strings' <<<"$LASTDB_DEV_ENVIRONMENTS_JSON")
+          url="$(jq -er '(.environments.dev // .).exemem_api' <<<"$LASTDB_DEV_ENVIRONMENTS_JSON")"
+          url="${url%/}"
+          prod="$(jq -er '.environments.prod.exemem_api' "$LASTDB_SOURCE/lastdb_node/environments.json")"
+          prod="${prod%/}"
+          # Bash 3.2 on macOS: a bare failed [[ ]] under set -e can continue; force exit.
+          if ! [[ "$url" =~ ^https://[a-z0-9]+\.execute-api\.[a-z0-9-]+\.amazonaws\.com$ ]]; then
+            echo "ExeMem DEV relay origin is not a valid execute-api HTTPS origin" >&2
+            exit 1
+          fi
+          if [ "$url" = "$prod" ]; then
+            echo "ExeMem DEV relay origin must not match PROD" >&2
+            exit 1
+          fi
+          printf '::add-mask::%s\n' "$url"
+          {
+            printf 'RELAY_URL=%s\n' "$url"
+            printf 'LASTDB_RELAY_URL=%s\n' "$url"
+          } >> "$GITHUB_ENV"
+          printf 'ExeMem DEV relay origin resolved from `LASTDB_DEV_ENVIRONMENTS_JSON`\n' >> "$GITHUB_STEP_SUMMARY"
+      - name: Check out People with durable invitation operations
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: EdgeVector/people
+          # People invitation candidate; update to its accepted source before merge.
+          ref: f099020f1d3a28a403acc5e8521718f476bc153a
+          path: people-source
+          persist-credentials: false
+      - name: Verify People release version
+        run: |
+          set -euo pipefail
+          version="$(python3 -c 'import json; print(json.load(open("people-source/lastdb-app.json"))["version"])')"
+          python3 - <<'PY' "$version"
+          import sys
+          parts = tuple(int(p) for p in sys.argv[1].split(".")[:3])
+          if parts < (1, 1, 0):
+              raise SystemExit(f"People {sys.argv[1]} is below required 1.1.0")
+          print(f"People release {sys.argv[1]} OK")
+          PY
+          test -x people-source/src/people
+          printf 'PEOPLE_SOURCE=%s/people-source\n' "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          printf 'People release: `%s` @ `%s`\n' "$version" "$(git -C people-source rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Run People invitations through VectorPlace on ExeMem DEV
+        env:
+          PYTHONPATH: ${{ github.workspace }}/people-source/ci:${{ github.workspace }}/people-source/ci/lib
+          PYTHONPYCACHEPREFIX: ${{ runner.temp }}/pycache
+          # Passed through Programs.environment into `backup connect --dev` and require_dev_only().
+          LASTDB_DEV_ENVIRONMENTS_JSON: ${{ secrets.LASTDB_DEV_ENVIRONMENTS_JSON }}
+        run: |
+          set -euo pipefail
+          # No secret skip: missing DEV endpoint / binaries / People source already failed above.
+          if [ -z "${LASTDB_DEV_ENVIRONMENTS_JSON:-}" ]; then
+            echo "LASTDB_DEV_ENVIRONMENTS_JSON not visible to this repo" >&2
+            exit 1
+          fi
+          python3 ci/vectorplace_people_invites.py --bin-dir "$LASTDB_BIN" --version "$LASTDB_VERSION"
+
   ci-required:
     name: ci-required
     if: ${{ always() }}
-    needs: [qualify, org-share]
+    needs: [qualify, org-share, people-invites]
     runs-on: ubuntu-24.04
     steps:
       - name: Require every needed job to succeed
         env:
           QUALIFY: ${{ needs.qualify.result }}
           ORG_SHARE: ${{ needs.org-share.result }}
+          PEOPLE_INVITES: ${{ needs.people-invites.result }}
         run: |
           set -euo pipefail
-          echo "qualify=$QUALIFY org-share=$ORG_SHARE"
+          echo "qualify=$QUALIFY org-share=$ORG_SHARE people-invites=$PEOPLE_INVITES"
           test "$QUALIFY" = success
           test "$ORG_SHARE" = success
+          test "$PEOPLE_INVITES" = success
