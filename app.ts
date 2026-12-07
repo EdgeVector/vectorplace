@@ -280,6 +280,7 @@ if (command === 'serve') {
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
+  process.on('SIGHUP', shutdown);
 } else if (command === 'status') {
   const store = new VectorPlaceStore({
     database: strFlag(flags, 'db'),

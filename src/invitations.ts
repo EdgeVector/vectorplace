@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { peopleClient } from '@lastdb/people-client';
+import { PeopleError, peopleClient } from '@lastdb/people-client';
 import type { VectorPlaceStore } from './store.ts';
 
 type Role = 'read' | 'submit' | 'write';
@@ -121,8 +121,9 @@ export class VectorPlaceInvitations {
       await this.client.createInvite(intent.databaseId, {
         requestId: intent.requestId, role: intent.role ?? 'submit', appId: 'vectorplace',
       });
-    })().catch(() => {
-      this.failures.set(intent.requestId, 'Invitation preparation needs attention in People. Retry to resume this request.');
+    })().catch((error) => {
+      this.failures.set(intent.requestId, error instanceof PeopleError ? error.message :
+        'Invitation preparation needs attention in People. Retry to resume this request.');
     }).finally(() => { this.running.delete(intent.requestId); });
     this.running.set(intent.requestId, operation);
   }

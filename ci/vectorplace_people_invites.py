@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -188,25 +189,22 @@ def require_dev_only():
                 detail="refusing to run VectorPlace Org sharing against PROD ExeMem")
 
 
-def provisioning_hook():
-    require(os.environ.get("GITHUB_REPOSITORY") == "EdgeVector/exemem-infra"
-            and os.environ.get("GITHUB_REF") == "refs/heads/main", "trusted_dev_operation_required")
-    hook = Path(os.environ.get("LASTDB_CI_PUBLISHER_PROVISION") or "")
-    require(hook.is_absolute() and hook.is_file() and os.access(hook, os.X_OK),
-            "dev_publisher_provision_hook_missing")
-    return hook
-
-
-def provision(hook, action, account):
-    result = subprocess.run([str(hook), action, account], stdin=subprocess.DEVNULL,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
-    require(result.returncode == 0, f"dev_publisher_{action}_failed")
+def publisher_provisioning():
+    # Load the shared helper from the exact reviewed People checkout, not a
+    # similarly named module elsewhere in the private operation's PYTHONPATH.
+    path = people_root() / "ci/lib/people_paid_publisher.py"
+    require(path.is_file(), "dev_publisher_provision_helper_missing")
+    spec = importlib.util.spec_from_file_location("vectorplace_paid_publisher", path)
+    require(spec is not None and spec.loader is not None, "dev_publisher_provision_helper_missing")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.provisioned_publisher
 
 
 def main():
     require_ci()
     require_dev_only()
-    hook = provisioning_hook()
+    provisioned_publisher = publisher_provisioning()
     os.environ.setdefault("PEOPLE_DIRECT_DAEMON_LOG", "daemon.log")
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -227,15 +225,11 @@ def main():
             require("mailbox" in publisher.call("/api/version").get("extensions", []),
                     "mailbox_release_required")
             connect(programs, publisher)
-            try:
-                provision(hook, "provision", publisher.account)
+            with provisioned_publisher(publisher.account):
                 install_people(publisher, people_root())
                 install_vectorplace(publisher)
                 with running(invitee):
                     invitation_flow(publisher, invitee, root)
-            finally:
-                # Provision can fail after a partial write; cleanup must still run.
-                provision(hook, "cleanup", publisher.account)
     report("Managed app servers and generated daemons stopped; temporary homes removed.")
 
 
