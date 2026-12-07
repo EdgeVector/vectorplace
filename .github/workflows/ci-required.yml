@@ -141,7 +141,6 @@ jobs:
           test -f "$source/reference_relay/Cargo.toml"
           printf 'LASTDB_SOURCE=%s\n' "$source" >> "$GITHUB_ENV"
       - name: Install Rust toolchain for reference_relay
-        id: rust
         working-directory: ${{ runner.temp }}/lastdb-source
         run: |
           set -euo pipefail
@@ -149,15 +148,15 @@ jobs:
             rustup toolchain install --profile minimal
           fi
           rustup show active-toolchain
-          printf 'version=%s\n' "$(rustc --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
       - name: Cache reference_relay build dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: ${{ runner.temp }}/lastdb-source -> target
+          # Both legs share this cache name. rust-cache adds the runner, the Rust toolchain
+          # and a hash of the lock files of the checked-out LastDB commit, so a leg gets a
+          # full match only when its dependencies match, and the nearest cache otherwise.
+          # rust-cache ignores a `key` input when `shared-key` is set.
           shared-key: reference-relay-macos-release
-          # One cache per channel: the two legs build different LastDB commits, and the
-          # warning leg must not feed the gate leg's cache.
-          key: ${{ matrix.lastdb }}-${{ steps.rust.outputs.version }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build source-matched reference_relay
         working-directory: ${{ runner.temp }}/lastdb-source
