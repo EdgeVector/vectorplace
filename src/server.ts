@@ -175,6 +175,7 @@ function normalizeElementPayload(raw: unknown, store: VectorPlaceStore): NewElem
     const color = asOptionalString(body.color);
     const author_label = asOptionalString(body.author_label);
     const element_id = asOptionalString(body.element_id);
+    const updated_ms = asFiniteNumber(body.updated_ms);
 
     if (block === 'sticky') {
       const reactions = sanitizeReactions(body.reactions);
@@ -185,6 +186,7 @@ function normalizeElementPayload(raw: unknown, store: VectorPlaceStore): NewElem
         body: asOptionalString(body.body) ?? asOptionalString(body.text) ?? '',
         ...(title !== undefined ? { title } : {}),
         ...(color !== undefined ? { color } : {}),
+        ...(updated_ms !== undefined ? { updated_ms } : {}),
         ...(reactions !== undefined ? { reactions } : {}),
         ...(author_label !== undefined ? { author_label } : {}),
         ...(element_id !== undefined ? { element_id } : {}),
@@ -194,6 +196,7 @@ function normalizeElementPayload(raw: unknown, store: VectorPlaceStore): NewElem
       const subtitle = asOptionalString(body.subtitle) ?? asOptionalString(body.body);
       const node_id = asOptionalString(body.node_id);
       const metric = asOptionalString(body.metric);
+      const url = asOptionalString(body.url);
       const reactions = sanitizeReactions(body.reactions);
       return buildCardElement({
         x,
@@ -206,6 +209,8 @@ function normalizeElementPayload(raw: unknown, store: VectorPlaceStore): NewElem
         ...(color !== undefined ? { color } : {}),
         ...(node_id !== undefined ? { node_id } : {}),
         ...(metric !== undefined ? { metric } : {}),
+        ...(url !== undefined ? { url } : {}),
+        ...(updated_ms !== undefined ? { updated_ms } : {}),
         ...(reactions !== undefined ? { reactions } : {}),
         ...(author_label !== undefined ? { author_label } : {}),
         ...(element_id !== undefined ? { element_id } : {}),
@@ -219,6 +224,7 @@ function normalizeElementPayload(raw: unknown, store: VectorPlaceStore): NewElem
         height: height ?? 440,
         title: title ?? 'Frame',
         ...(color !== undefined ? { color } : {}),
+        ...(updated_ms !== undefined ? { updated_ms } : {}),
         ...(author_label !== undefined ? { author_label } : {}),
         ...(element_id !== undefined ? { element_id } : {}),
       });
@@ -261,6 +267,7 @@ function normalizeElementPayload(raw: unknown, store: VectorPlaceStore): NewElem
         ...(rel_y !== undefined ? { rel_y } : {}),
         ...(resolved !== undefined ? { resolved } : {}),
         ...(replies !== undefined ? { replies } : {}),
+        ...(updated_ms !== undefined ? { updated_ms } : {}),
         author_label: pinAuthor,
         ...(element_id !== undefined ? { element_id } : {}),
       });
@@ -314,6 +321,7 @@ function normalizeElementPayload(raw: unknown, store: VectorPlaceStore): NewElem
         ...(sw !== undefined ? { sw } : {}),
         ...(arrow !== undefined ? { arrow } : {}),
         ...(title !== undefined ? { title } : {}),
+        ...(updated_ms !== undefined ? { updated_ms } : {}),
         ...(author_label !== undefined ? { author_label } : {}),
         ...(element_id !== undefined ? { element_id } : {}),
       });

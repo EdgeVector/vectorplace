@@ -59,6 +59,8 @@ export interface BlockPatch {
   color?: string;
   text?: string;
   metric?: string;
+  url?: string;
+  updated_ms?: number;
   reactions?: Record<string, number>;
   add_reaction?: string;
   resolved?: boolean;

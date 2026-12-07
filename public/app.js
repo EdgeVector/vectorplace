@@ -28,11 +28,68 @@ const PALETTE = [
 
 const CARD_STATUS_ORDER = ['healthy', 'warn', 'degraded', 'neutral'];
 const CARD_STATUS_META = {
-  healthy: { id: 'healthy', label: 'Healthy', badge: 'HEALTHY', dot: '#a3e635', lightDot: '#16a34a', darkText: '#a3e635', lightText: '#15803d' },
-  warn: { id: 'warn', label: 'Warn', badge: 'WARN', dot: '#fbbf24', lightDot: '#d97706', darkText: '#fbbf24', lightText: '#b45309' },
-  degraded: { id: 'degraded', label: 'Degraded', badge: 'DEGRADED', dot: '#f43f5e', lightDot: '#e11d48', darkText: '#fb7185', lightText: '#be123c' },
-  neutral: { id: 'neutral', label: 'Neutral', badge: 'NEUTRAL', dot: '#71717a', lightDot: '#64748b', darkText: '#a1a1aa', lightText: '#475569' },
+  healthy: {
+    id: 'healthy',
+    label: 'Healthy',
+    badge: 'HEALTHY',
+    symbol: '●',
+    dot: '#22c55e',
+    lightDot: '#16a34a',
+    darkText: '#4ade80',
+    lightText: '#15803d',
+    darkBg: '#181c20',
+    lightBg: '#ffffff',
+  },
+  warn: {
+    id: 'warn',
+    label: 'Warn',
+    badge: 'WARN',
+    symbol: '▲',
+    dot: '#f59e0b',
+    lightDot: '#d97706',
+    darkText: '#fbbf24',
+    lightText: '#b45309',
+    darkBg: '#221c13',
+    lightBg: '#fffbeb',
+  },
+  degraded: {
+    id: 'degraded',
+    label: 'Degraded',
+    badge: 'DEGRADED',
+    symbol: '✕',
+    dot: '#f43f5e',
+    lightDot: '#e11d48',
+    darkText: '#fb7185',
+    lightText: '#be123c',
+    darkBg: '#26141a',
+    lightBg: '#fff1f2',
+  },
+  neutral: {
+    id: 'neutral',
+    label: 'Unknown',
+    badge: 'UNKNOWN',
+    symbol: '?',
+    dot: '#71717a',
+    lightDot: '#64748b',
+    darkText: '#a1a1aa',
+    lightText: '#52525b',
+    darkBg: '#1a1a1f',
+    lightBg: '#ffffff',
+  },
 };
+
+const STALE_CARD_MS = 5 * 60 * 1000;
+
+function isCardStale(item) {
+  const meta = getElementMeta(item);
+  if (!meta) return false;
+  const s = CARD_STATUS_META[meta.status] ? meta.status : 'healthy';
+  if (s === 'neutral') return false;
+  if (!String(meta.metric || '').trim()) return false;
+  const ts = Number(meta.updated_ms || 0);
+  if (!Number.isFinite(ts) || ts <= 0) return false;
+  return Date.now() - ts > STALE_CARD_MS;
+}
 
 const MUTATION_TOOLS = new Set([
   'pen', 'rect', 'circle', 'arrow', 'text', 'stamp', 'sticky', 'card', 'frame', 'pin',
@@ -73,10 +130,12 @@ const state = {
   presenting: false,
   presentIndex: 0,
 
-  // Diff Digest (Async Presence)
+  // Diff Digest (Async Presence) — opt-in canvas highlights so updates never look like warnings
   unseenChanges: new Map(),    // element_id -> { item, action, atMs }
-  diffHighlightEnabled: true,
+  diffHighlightEnabled: false,
   localWrites: new Map(),      // element_id -> expiresAtMs
+  statusJumpIdx: {},           // statusId -> round-robin index for Live Status summary chips
+  freshnessTimer: null,        // 15s live-status freshness counter interval
 
   // Camera
   camX: -120,
@@ -176,6 +235,7 @@ const btnDiffDigest = document.getElementById('btn-diff-digest');
 const diffDigestCount = document.getElementById('diff-digest-count');
 const diffHaloTag = document.getElementById('diff-halo-tag');
 const dockCmdBtn = document.getElementById('dock-cmd-btn');
+const liveStatusBar = document.getElementById('live-status-bar');
 const authorsBtn = document.getElementById('authors-btn');
 const authorDots = document.getElementById('author-dots');
 const authorCountEl = document.getElementById('author-count');
@@ -216,6 +276,7 @@ const inlineCardColors = document.getElementById('inline-card-colors');
 const inlineCardTitle = document.getElementById('inline-card-title');
 const inlineCardSubtitle = document.getElementById('inline-card-subtitle');
 const inlineCardMetric = document.getElementById('inline-card-metric');
+const inlineCardUrl = document.getElementById('inline-card-url');
 const inlineCardCancel = document.getElementById('inline-card-cancel');
 const inlineCardSave = document.getElementById('inline-card-save');
 
@@ -246,6 +307,7 @@ const selStatusBtn = document.getElementById('sel-status-btn');
 const selStatusDot = document.getElementById('sel-status-dot');
 const selStatusLabel = document.getElementById('sel-status-label');
 const selMetricBtn = document.getElementById('sel-metric-btn');
+const selOpenUrl = document.getElementById('sel-open-url');
 const selConnectBtn = document.getElementById('sel-connect-btn');
 const selPinBtn = document.getElementById('sel-pin-btn');
 const selReactBtn = document.getElementById('sel-react-btn');
@@ -505,6 +567,117 @@ function formatRelativeTime(ms) {
   if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m ago`;
   if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h ago`;
   return new Date(ms).toLocaleDateString();
+}
+
+function formatCompactAge(ageMs) {
+  const totalSec = Math.max(0, Math.floor(ageMs / 1000));
+  if (totalSec < 60) return `${totalSec}s`;
+  const totalMin = Math.floor(totalSec / 60);
+  if (totalMin < 60) return `${totalMin}m`;
+  const totalHr = Math.floor(totalMin / 60);
+  if (totalHr < 48) return `${totalHr}h`;
+  return `${Math.floor(totalHr / 24)}d`;
+}
+
+function safeExternalUrl(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    return parsed.href;
+  } catch {
+    return '';
+  }
+}
+
+function getElementActivityMs(item) {
+  if (!item) return 0;
+  const meta = getElementMeta(item);
+  const updated = Number(meta?.updated_ms || 0);
+  if (Number.isFinite(updated) && updated > 0) return updated;
+  const created = Number(item.created_ms || 0);
+  return Number.isFinite(created) ? created : 0;
+}
+
+function reactionsEqual(a, b) {
+  const objA = a && typeof a === 'object' ? a : null;
+  const objB = b && typeof b === 'object' ? b : null;
+  const keysA = objA ? Object.keys(objA).filter((k) => Number(objA[k]) > 0) : [];
+  const keysB = objB ? Object.keys(objB).filter((k) => Number(objB[k]) > 0) : [];
+  if (keysA.length !== keysB.length) return false;
+  for (const k of keysA) {
+    if (Number(objA[k]) !== Number(objB[k])) return false;
+  }
+  return true;
+}
+
+function isTelemetryOnlyCardUpdate(prevItem, nextItem) {
+  if (!prevItem || !nextItem) return false;
+  if (!isCardElement(prevItem) || !isCardElement(nextItem)) return false;
+  const prevMeta = getElementMeta(prevItem);
+  const nextMeta = getElementMeta(nextItem);
+  if (!prevMeta || !nextMeta) return false;
+  if (prevMeta.block !== 'card' || nextMeta.block !== 'card') return false;
+
+  if ((prevMeta.title ?? '') !== (nextMeta.title ?? '')) return false;
+  if ((prevMeta.subtitle ?? '') !== (nextMeta.subtitle ?? '')) return false;
+  if ((prevMeta.status ?? 'healthy') !== (nextMeta.status ?? 'healthy')) return false;
+  if ((prevMeta.color ?? '') !== (nextMeta.color ?? '')) return false;
+  if ((prevMeta.node_id ?? '') !== (nextMeta.node_id ?? '')) return false;
+  if (prevItem.bounds_left !== nextItem.bounds_left) return false;
+  if (prevItem.bounds_top !== nextItem.bounds_top) return false;
+  if (prevItem.bounds_width !== nextItem.bounds_width) return false;
+  if (prevItem.bounds_height !== nextItem.bounds_height) return false;
+  if (!reactionsEqual(prevMeta.reactions, nextMeta.reactions)) return false;
+
+  return true;
+}
+
+function rectsOverlap(a, b, pad = 0) {
+  return (
+    a.left < b.right + pad &&
+    a.right > b.left - pad &&
+    a.top < b.bottom + pad &&
+    a.bottom > b.top - pad
+  );
+}
+
+function adjustConnectorLabelPosition(origX, origY, pillW, pillH, frameHeaderRects, endpointBoxes) {
+  if (!frameHeaderRects || frameHeaderRects.length === 0) {
+    return { x: origX, y: origY };
+  }
+  const makeRect = (x, y) => ({
+    left: x - pillW / 2,
+    right: x + pillW / 2,
+    top: y - pillH / 2,
+    bottom: y + pillH / 2,
+  });
+
+  const baseRect = makeRect(origX, origY);
+  const hitHeader = frameHeaderRects.find((hdr) => rectsOverlap(baseRect, hdr));
+  if (!hitHeader) {
+    return { x: origX, y: origY };
+  }
+
+  const candidates = [hitHeader.frameTop - 22, hitHeader.frameTop + 52];
+  let bestY = candidates[0];
+  let bestScore = Infinity;
+
+  for (const candY of candidates) {
+    const candRect = makeRect(origX, candY);
+    const hitsHeader = frameHeaderRects.some((hdr) => rectsOverlap(candRect, hdr));
+    const hitsEndpoint = endpointBoxes.some((eb) => rectsOverlap(candRect, eb, 4));
+    const dist = Math.abs(candY - origY);
+    const score = (hitsHeader ? 10_000 : 0) + (hitsEndpoint ? 1_000 : 0) + dist;
+    if (score < bestScore) {
+      bestScore = score;
+      bestY = candY;
+    }
+  }
+
+  return { x: origX, y: bestY };
 }
 
 function truncateText(text, maxChars) {
@@ -770,6 +943,7 @@ function enterPresentMode() {
   document.body.classList.add('present-mode');
   presentBar.classList.remove('hidden');
   btnPresent.classList.add('active');
+  syncFreshnessTimer();
   renderSelection();
   setTimeout(() => focusPresentSlide(0), 30);
 }
@@ -780,6 +954,7 @@ function exitPresentMode() {
   document.body.classList.remove('present-mode');
   presentBar.classList.add('hidden');
   btnPresent.classList.remove('active');
+  renderLiveStatusSummary();
   setTimeout(() => {
     updateCameraTransform();
     positionSelectionBar();
@@ -1097,73 +1272,123 @@ function renderCardVisual(item, g, meta, w, h) {
   const title = meta?.title || item.element_title || 'Service';
   const subtitle = meta?.subtitle || '';
   const metric = meta?.metric || '';
+  const cardUrl = safeExternalUrl(meta?.url);
   const nodeId = meta?.node_id || '';
   const statusLens = state.lens === 'status';
   const isSelected = state.selectedIds.has(item.element_id);
-  const isUnseen = state.diffHighlightEnabled && state.unseenChanges.has(item.element_id);
+  const isStale = statusLens && isCardStale(item);
 
-  // Status lens vivid ring halo
-  if (statusLens) {
+  // Outer urgency halo ONLY for fresh degraded cards in Live Status lens (healthy stays calm!)
+  if (statusLens && statusId === 'degraded' && !isStale) {
     g.appendChild(
       el('rect', {
-        x: -3,
-        y: -3,
-        width: w + 6,
-        height: h + 6,
-        rx: 12,
+        x: -4,
+        y: -4,
+        width: w + 8,
+        height: h + 8,
+        rx: 13,
         fill: 'none',
         stroke: spineColor,
         'stroke-width': 2,
-        opacity: 0.72,
+        opacity: 0.55,
       }),
     );
   }
 
-  // Kinetic Monochrome Carbon / Chalk Card Surface
-  g.appendChild(
-    el('rect', {
-      x: 0,
-      y: 0,
-      width: w,
-      height: h,
-      rx: 10,
-      fill: isLight ? '#ffffff' : '#1a1a1f',
-      stroke: isUnseen
-        ? '#fbbf24'
-        : isSelected || statusLens
-          ? spineColor
-          : isLight
-            ? '#dcdce0'
-            : '#2c2c34',
-      'stroke-width': isUnseen || isSelected || statusLens ? 1.5 : 1.15,
-    }),
-  );
+  // Distinct surface + border hierarchy by health state (never overridden by diff amber!)
+  let cardFill = isLight ? st.lightBg : st.darkBg;
+  if (!statusLens && statusId === 'healthy') {
+    cardFill = isLight ? '#ffffff' : '#1a1a1f';
+  }
 
-  // Kinetic flush left single-color status spine (3.5px)
+  let cardStroke;
+  let cardStrokeWidth = 1.15;
+  let cardDash = '';
+  if (isSelected) {
+    cardStroke = isLight ? '#141417' : '#a3e635';
+    cardStrokeWidth = 1.6;
+  } else if (isStale) {
+    cardStroke = hexToRgba(isLight ? '#d97706' : '#f59e0b', 0.56);
+    cardStrokeWidth = 1.35;
+    cardDash = '5 3';
+  } else if (statusId === 'degraded') {
+    cardStroke = hexToRgba(spineColor, statusLens ? 0.88 : 0.72);
+    cardStrokeWidth = statusLens ? 1.8 : 1.5;
+  } else if (statusId === 'warn') {
+    cardStroke = hexToRgba(spineColor, statusLens ? 0.72 : 0.52);
+    cardStrokeWidth = statusLens ? 1.55 : 1.3;
+  } else if (statusId === 'healthy' && statusLens) {
+    cardStroke = hexToRgba(spineColor, isLight ? 0.42 : 0.36);
+    cardStrokeWidth = 1.25;
+  } else if (statusId === 'neutral' && statusLens) {
+    cardStroke = isLight ? '#94a3b8' : '#52525b';
+    cardStrokeWidth = 1.25;
+    cardDash = '4 3';
+  } else {
+    cardStroke = isLight ? '#dcdce0' : '#2c2c34';
+  }
+
+  const cardRectAttrs = {
+    x: 0,
+    y: 0,
+    width: w,
+    height: h,
+    rx: 10,
+    fill: cardFill,
+    stroke: cardStroke,
+    'stroke-width': cardStrokeWidth,
+  };
+  if (cardDash) cardRectAttrs['stroke-dasharray'] = cardDash;
+  if (isStale) cardRectAttrs.opacity = 0.86;
+  g.appendChild(el('rect', cardRectAttrs));
+
+  // Flush left single-color semantic spine (4px — preserves previously known status color even when stale)
   g.appendChild(
     el('path', {
-      d: `M 4 0.5 L 1 0.5 Q 0.5 0.5 0.5 10 L 0.5 ${Math.max(10, h - 10)} Q 0.5 ${h - 0.5} 4 ${h - 0.5} L 4 0.5 Z`,
+      d: `M 4.5 0.5 L 1 0.5 Q 0.5 0.5 0.5 10 L 0.5 ${Math.max(10, h - 10)} Q 0.5 ${h - 0.5} 4.5 ${h - 0.5} L 4.5 0.5 Z`,
       fill: spineColor,
+      opacity: isStale ? 0.58 : 1,
     }),
   );
 
-  // Crisp top-right uppercase monospace status label (no noisy bubble)
+  // Crisp top-right tinted status badge (● HEALTHY / ▲ WARN / ✕ DEGRADED / ◷ STALE / ? UNKNOWN)
+  const badgeColor = isStale ? (isLight ? '#d97706' : '#f59e0b') : spineColor;
+  const badgeTextFill = isStale ? (isLight ? '#b45309' : '#fbbf24') : (isLight ? st.lightText : st.darkText);
+  const badgeLabel = isStale ? '◷ STALE' : `${st.symbol} ${st.badge}`;
+  const pillW = Math.round(badgeLabel.length * 6.0 + 14);
+  const pillH = 18;
+  const pillX = Math.max(14, w - 10 - pillW);
+  const pillY = 8;
+
+  const pillAttrs = {
+    x: pillX,
+    y: pillY,
+    width: pillW,
+    height: pillH,
+    rx: 5,
+    fill: hexToRgba(badgeColor, isLight ? 0.12 : statusId === 'neutral' ? 0.14 : 0.16),
+    stroke: hexToRgba(badgeColor, isLight ? 0.34 : 0.38),
+    'stroke-width': 0.9,
+  };
+  if (isStale) pillAttrs['stroke-dasharray'] = '3 2';
+  g.appendChild(el('rect', pillAttrs));
+
   const stTxt = el('text', {
-    x: w - 12,
-    y: 20,
-    'text-anchor': 'end',
-    fill: isLight ? st.lightText : st.darkText,
-    'font-size': 9.5,
+    x: pillX + pillW / 2,
+    y: pillY + 12.2,
+    'text-anchor': 'middle',
+    fill: badgeTextFill,
+    'font-size': 9.2,
     'font-family': 'ui-monospace, "SF Mono", Menlo, monospace',
     'font-weight': '700',
-    'letter-spacing': '0.04em',
+    'letter-spacing': '0.03em',
   });
-  stTxt.textContent = st.badge;
+  stTxt.textContent = badgeLabel;
   g.appendChild(stTxt);
 
   // Optional uppercase node_id label top-left
   if (nodeId) {
-    const avail = w - 88;
+    const avail = pillX - 20;
     const maxNodeChars = Math.floor(avail / 6.2);
     if (maxNodeChars >= 3) {
       const nidTxt = el('text', {
@@ -1213,7 +1438,7 @@ function renderCardVisual(item, g, meta, w, h) {
       const subEl = el('text', {
         x: 15,
         y,
-        fill: isLight ? '#6b7280' : '#8e8e9a',
+        fill: isLight ? '#6b7280' : '#94a3b8',
         'font-size': 11,
         'font-family': '-apple-system, BlinkMacSystemFont, "Inter", sans-serif',
         'font-weight': '500',
@@ -1229,11 +1454,11 @@ function renderCardVisual(item, g, meta, w, h) {
       g.appendChild(
         el('rect', {
           x: 11,
-          y: ruleY + 2,
+          y: ruleY + 3,
           width: Math.max(16, w - 22),
-          height: stripH - 5,
+          height: stripH - 6,
           rx: 5,
-          fill: hexToRgba(spineColor, isLight ? 0.11 : 0.14),
+          fill: hexToRgba(spineColor, isLight ? 0.09 : statusId === 'healthy' ? 0.09 : 0.14),
         }),
       );
     }
@@ -1247,17 +1472,36 @@ function renderCardVisual(item, g, meta, w, h) {
         'stroke-width': 1,
       }),
     );
-    const maxMetricChars = Math.max(10, Math.floor((w - 30) / 6.3));
+    const baseMaxMetricChars = Math.max(10, Math.floor((w - 30) / 6.3));
+    const maxMetricChars = cardUrl ? Math.max(8, baseMaxMetricChars - 2) : baseMaxMetricChars;
     const mEl = el('text', {
       x: 15,
       y: metricMidY + 3.5,
-      fill: isLight ? st.lightText : st.darkText,
+      fill:
+        statusId === 'healthy'
+          ? (isLight ? '#15803d' : '#86efac')
+          : (isLight ? st.lightText : st.darkText),
       'font-size': 10.5,
       'font-family': 'ui-monospace, "SF Mono", Menlo, monospace',
       'font-weight': '600',
     });
     mEl.textContent = truncateText(metric, maxMetricChars);
     g.appendChild(mEl);
+
+    if (cardUrl) {
+      const linkCue = el('text', {
+        x: w - 14,
+        y: metricMidY + 3.5,
+        'text-anchor': 'end',
+        fill: isLight ? '#64748b' : '#94a3b8',
+        'font-size': 10.5,
+        'font-family': 'ui-monospace, "SF Mono", Menlo, monospace',
+        'font-weight': '700',
+        opacity: 0.85,
+      });
+      linkCue.textContent = '↗';
+      g.appendChild(linkCue);
+    }
   }
 
   renderReactionChips(g, meta?.reactions, w, h, isLight);
@@ -1422,7 +1666,7 @@ function renderFrameVisual(item, g, meta, w, h) {
   if (approvedCount > 0 && stampX + 112 < w - 12) {
     const stampText = approvedCount > 1 ? `✓ APPROVED · ${approvedCount}` : '✓ APPROVED';
     const stampW = Math.round(stampText.length * 6.6 + 18);
-    const approveStroke = isLight ? '#16a34a' : '#a3e635';
+    const approveStroke = isLight ? '#16a34a' : '#22c55e';
     g.appendChild(
       el('rect', {
         x: stampX,
@@ -1439,7 +1683,7 @@ function renderFrameVisual(item, g, meta, w, h) {
       x: stampX + stampW / 2,
       y: badgeY + 15.5,
       'text-anchor': 'middle',
-      fill: isLight ? '#15803d' : '#a3e635',
+      fill: isLight ? '#15803d' : '#4ade80',
       'font-size': 9.8,
       'font-family': 'ui-monospace, "SF Mono", Menlo, monospace',
       'font-weight': '800',
@@ -1472,7 +1716,7 @@ function renderFrameVisual(item, g, meta, w, h) {
         ? `● ${openInFrame} OPEN PIN${openInFrame === 1 ? '' : 'S'}`
         : '✓ 0 OPEN PINS';
     const pinStampW = Math.round(pinStampText.length * 6.6 + 18);
-    const pinColor = openInFrame > 0 ? (isLight ? '#7c3aed' : '#a78bfa') : (isLight ? '#16a34a' : '#a3e635');
+    const pinColor = openInFrame > 0 ? (isLight ? '#7c3aed' : '#a78bfa') : (isLight ? '#16a34a' : '#22c55e');
     g.appendChild(
       el('rect', {
         x: stampX,
@@ -1489,7 +1733,7 @@ function renderFrameVisual(item, g, meta, w, h) {
       x: stampX + pinStampW / 2,
       y: badgeY + 15.5,
       'text-anchor': 'middle',
-      fill: openInFrame > 0 ? (isLight ? '#6d28d9' : '#c4b5fd') : (isLight ? '#15803d' : '#a3e635'),
+      fill: openInFrame > 0 ? (isLight ? '#6d28d9' : '#c4b5fd') : (isLight ? '#15803d' : '#4ade80'),
       'font-size': 9.8,
       'font-family': 'ui-monospace, "SF Mono", Menlo, monospace',
       'font-weight': '800',
@@ -1714,6 +1958,16 @@ function renderConnectors() {
   }
 
   const isLight = state.theme === 'light';
+  const frameHeaderRects = ordered.filter(isFrameElement).map((f) => {
+    const fb = getLiveBounds(f);
+    return {
+      left: fb.left,
+      right: fb.left + Math.min(fb.width, 360),
+      top: fb.top - 12,
+      bottom: fb.top + 42,
+      frameTop: fb.top,
+    };
+  });
 
   for (const item of boundItems) {
     const resolved = resolveBoundArrowGeometry(item, offsetById.get(item.element_id) || 0);
@@ -1740,9 +1994,19 @@ function renderConnectors() {
     );
 
     const meta = getElementMeta(item) || {};
-    const toTarget = meta.to_id ? state.elementsById.get(meta.to_id) : null;
-    const toStatus = toTarget ? getElementMeta(toTarget)?.status : null;
+    const fromTarget = meta.from_id ? getElementById(meta.from_id) : null;
+    const toTarget = meta.to_id ? getElementById(meta.to_id) : null;
+    const fromStatus = fromTarget && isCardElement(fromTarget) ? getElementMeta(fromTarget)?.status : null;
+    const toStatus = toTarget && isCardElement(toTarget) ? getElementMeta(toTarget)?.status : null;
+    const worstEndpointStatus =
+      fromStatus === 'degraded' || toStatus === 'degraded'
+        ? 'degraded'
+        : fromStatus === 'warn' || toStatus === 'warn'
+          ? 'warn'
+          : null;
     const connectedToSelected =
+      (fromTarget && state.selectedIds.has(fromTarget.element_id)) ||
+      (toTarget && state.selectedIds.has(toTarget.element_id)) ||
       (meta.from_id && state.selectedIds.has(meta.from_id)) ||
       (meta.to_id && state.selectedIds.has(meta.to_id));
     const lowerStroke = String(resolved.stroke || '').toLowerCase();
@@ -1751,12 +2015,12 @@ function renderConnectors() {
     let strokeColor = resolved.stroke;
     if (isSelected || connectedToSelected) {
       strokeColor = isLight ? '#16a34a' : '#a3e635';
-    } else if (toStatus === 'warn') {
-      strokeColor = isLight ? '#d97706' : '#fbbf24';
-    } else if (toStatus === 'degraded') {
+    } else if (state.lens === 'status' && worstEndpointStatus === 'degraded') {
       strokeColor = isLight ? '#e11d48' : '#f43f5e';
+    } else if (state.lens === 'status' && worstEndpointStatus === 'warn') {
+      strokeColor = isLight ? '#d97706' : '#f59e0b';
     } else if (isDefaultBlue) {
-      strokeColor = isLight ? '#9ca3af' : '#52525b';
+      strokeColor = isLight ? '#9ca3af' : '#4b505c';
     }
 
     const pathAttrs = {
@@ -1775,21 +2039,32 @@ function renderConnectors() {
     if (resolved.arrow) pathAttrs['marker-end'] = 'url(#vp-arrow)';
     g.appendChild(el('path', pathAttrs));
 
-    // Optional label pill at longest middle segment midpoint
+    // Optional label pill at longest middle segment midpoint (avoiding frame headers & endpoints)
     if (resolved.label) {
       const labelText = truncateText(resolved.label, 36);
       const pillW = Math.max(38, Math.round(labelText.length * 6.7 + 16));
       const pillH = 20;
+      const endpointBoxes = [];
+      if (fromTarget) endpointBoxes.push(getLiveBounds(fromTarget));
+      if (toTarget) endpointBoxes.push(getLiveBounds(toTarget));
+      const labelPos = adjustConnectorLabelPosition(
+        resolved.labelX,
+        resolved.labelY,
+        pillW,
+        pillH,
+        frameHeaderRects,
+        endpointBoxes,
+      );
       g.appendChild(
         el('rect', {
-          x: resolved.labelX - pillW / 2,
-          y: resolved.labelY - pillH / 2,
+          x: labelPos.x - pillW / 2,
+          y: labelPos.y - pillH / 2,
           width: pillW,
           height: pillH,
           rx: 6,
           fill: isLight ? '#ffffff' : '#191d23',
           stroke: isSelected
-            ? '#0ea5e9'
+            ? (isLight ? '#141417' : '#a3e635')
             : isLight
               ? 'rgba(15, 23, 42, 0.16)'
               : 'rgba(255, 255, 255, 0.14)',
@@ -1797,8 +2072,8 @@ function renderConnectors() {
         }),
       );
       const txt = el('text', {
-        x: resolved.labelX,
-        y: resolved.labelY + 3.8,
+        x: labelPos.x,
+        y: labelPos.y + 3.8,
         'text-anchor': 'middle',
         fill: isLight ? '#334155' : '#cbd5e1',
         'font-size': 10.5,
@@ -1995,6 +2270,7 @@ function renderElements() {
   renderPins();
   renderPending();
   renderDiffHighlights();
+  renderLiveStatusSummary();
   renderSelection();
   renderMinimap();
   renderAuthorsSummary();
@@ -2332,6 +2608,20 @@ function updateSelectionBarContent() {
     selMetricBtn.textContent = primaryMeta?.metric ? 'Metric' : '+ Metric';
   }
 
+  // One-click drill-down URL button (also available on read-only replicas)
+  const cardUrl = isSingleCard ? safeExternalUrl(primaryMeta?.url) : '';
+  if (selOpenUrl) {
+    if (cardUrl) {
+      selOpenUrl.href = cardUrl;
+      selOpenUrl.title = `Open ${cardUrl}`;
+      selOpenUrl.classList.remove('hidden');
+    } else {
+      selOpenUrl.removeAttribute('href');
+      selOpenUrl.title = 'Open linked URL';
+      selOpenUrl.classList.add('hidden');
+    }
+  }
+
   // Connect & Pin buttons
   const canConnectFrom = Boolean(
     primary && writable && !isPinElement(primary) && !isArrowElement(primary) && !isFrameElement(primary),
@@ -2419,6 +2709,23 @@ function updateInspector() {
   document.getElementById('insp-time').textContent = primary.created_ms
     ? new Date(primary.created_ms).toLocaleTimeString()
     : '—';
+
+  const urlRow = document.getElementById('insp-url-row');
+  const urlLink = document.getElementById('insp-url');
+  const safeUrl = isCardElement(primary) ? safeExternalUrl(meta?.url) : '';
+  if (urlRow && urlLink) {
+    if (safeUrl) {
+      urlLink.href = safeUrl;
+      urlLink.textContent = `${safeUrl.replace(/^https?:\/\//i, '')} ↗`;
+      urlLink.title = safeUrl;
+      urlRow.classList.remove('hidden');
+    } else {
+      urlLink.removeAttribute('href');
+      urlLink.textContent = '';
+      urlLink.title = '';
+      urlRow.classList.add('hidden');
+    }
+  }
 
   const revRow = document.getElementById('insp-revision-row');
   if (primary.revision) {
@@ -2727,7 +3034,7 @@ async function applyBlueprintToCanvas() {
 function renderBlueprintActivity() {
   const recent = visibleElementsOrdered()
     .slice()
-    .sort((a, b) => (b.created_ms ?? 0) - (a.created_ms ?? 0))
+    .sort((a, b) => getElementActivityMs(b) - getElementActivityMs(a))
     .slice(0, 25);
 
   bpActivityCount.textContent = String(recent.length);
@@ -2758,7 +3065,7 @@ function renderBlueprintActivity() {
 
     const time = document.createElement('span');
     time.className = 'bp-activity-time mono';
-    time.textContent = formatRelativeTime(item.created_ms);
+    time.textContent = formatRelativeTime(getElementActivityMs(item));
 
     top.appendChild(author);
     top.appendChild(time);
@@ -3068,10 +3375,11 @@ function initDiffDigestForCurrentCanvas() {
   renderDiffDigestUi();
 }
 
-function recordUnseenChange(item, existed) {
+function recordUnseenChange(item, existed, prevItem = null) {
   if (!item || !item.element_id) return;
   if (state.muted.has(item.created_by)) return;
   if (isRecentLocalWrite(item.element_id)) return;
+  if (existed && prevItem && isTelemetryOnlyCardUpdate(prevItem, item)) return;
   state.unseenChanges.set(item.element_id, {
     item,
     action: existed ? 'updated' : 'created',
@@ -3088,12 +3396,131 @@ function markDiffSeen() {
   renderDiffDigestUi();
 }
 
+function syncFreshnessTimer() {
+  const shouldRun = state.lens === 'status' && !state.presenting;
+  if (shouldRun && !state.freshnessTimer) {
+    state.freshnessTimer = setInterval(() => {
+      if (state.lens === 'status' && !state.presenting) {
+        const staleSig = activeCanvasElements()
+          .filter((c) => isCardElement(c) && isCardStale(c))
+          .map((c) => c.element_id)
+          .sort()
+          .join(',');
+        if (staleSig !== (state.lastStaleSig || '')) {
+          state.lastStaleSig = staleSig;
+          renderElements();
+        } else {
+          renderLiveStatusSummary();
+        }
+      } else {
+        syncFreshnessTimer();
+      }
+    }, 15_000);
+  } else if (!shouldRun && state.freshnessTimer) {
+    clearInterval(state.freshnessTimer);
+    state.freshnessTimer = null;
+  }
+}
+
+function renderLiveStatusSummary() {
+  syncFreshnessTimer();
+  if (!liveStatusBar) return;
+  if (state.lens !== 'status' || state.presenting) {
+    liveStatusBar.classList.add('hidden');
+    return;
+  }
+
+  const cards = activeCanvasElements().filter(isCardElement);
+  const buckets = { healthy: [], warn: [], degraded: [], stale: [], neutral: [] };
+  let lastUpdatedMs = 0;
+  for (const c of cards) {
+    const meta = getElementMeta(c);
+    const s = meta?.status;
+    const key = CARD_STATUS_META[s] ? s : 'healthy';
+    if (isCardStale(c)) {
+      buckets.stale.push(c);
+    } else {
+      buckets[key].push(c);
+    }
+    if (String(meta?.metric || '').trim()) {
+      const ts = Number(meta?.updated_ms || c.created_ms || 0);
+      if (Number.isFinite(ts) && ts > lastUpdatedMs) {
+        lastUpdatedMs = ts;
+      }
+    }
+  }
+  state.lastStaleSig = buckets.stale.map((c) => c.element_id).sort().join(',');
+
+  liveStatusBar.replaceChildren();
+  const specs = [
+    { key: 'healthy', symbol: CARD_STATUS_META.healthy.symbol, label: CARD_STATUS_META.healthy.label, title: 'Jump to Healthy service card' },
+    { key: 'warn', symbol: CARD_STATUS_META.warn.symbol, label: CARD_STATUS_META.warn.label, title: 'Jump to Warn service card' },
+    { key: 'degraded', symbol: CARD_STATUS_META.degraded.symbol, label: CARD_STATUS_META.degraded.label, title: 'Jump to Degraded service card' },
+    ...(buckets.stale.length > 0
+      ? [{ key: 'stale', symbol: '◷', label: 'Stale', title: 'Previously known state — telemetry has not refreshed in > 5m' }]
+      : []),
+    { key: 'neutral', symbol: CARD_STATUS_META.neutral.symbol, label: CARD_STATUS_META.neutral.label, title: 'No telemetry configured or never reported a health state' },
+  ];
+  for (const spec of specs) {
+    const list = buckets[spec.key];
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = `live-status-chip ${spec.key}${list.length === 0 ? ' zero' : ''}`;
+    chip.textContent = `${spec.symbol} ${list.length} ${spec.label}`;
+    chip.title = list.length > 0 ? spec.title : `No ${spec.label} cards`;
+    if (list.length > 0) {
+      chip.addEventListener('click', () => {
+        const idx = (state.statusJumpIdx[spec.key] || 0) % list.length;
+        state.statusJumpIdx[spec.key] = idx + 1;
+        jumpToElement(list[idx]);
+      });
+    }
+    liveStatusBar.appendChild(chip);
+  }
+
+  if (lastUpdatedMs > 0) {
+    const sep = document.createElement('span');
+    sep.className = 'live-status-sep';
+    sep.setAttribute('aria-hidden', 'true');
+    liveStatusBar.appendChild(sep);
+
+    const ageMs = Math.max(0, Date.now() - lastUpdatedMs);
+    const badge = document.createElement('span');
+    if (ageMs < 90_000) {
+      badge.className = 'live-status-freshness fresh';
+      const dot = document.createElement('span');
+      dot.className = 'live-status-freshness-dot';
+      dot.setAttribute('aria-hidden', 'true');
+      badge.appendChild(dot);
+      const txt = document.createElement('span');
+      txt.textContent = `synced ${Math.floor(ageMs / 1000)}s ago`;
+      badge.appendChild(txt);
+      badge.title = `Live telemetry synced at ${new Date(lastUpdatedMs).toLocaleTimeString()}`;
+    } else if (ageMs <= 300_000) {
+      badge.className = 'live-status-freshness aging';
+      badge.textContent = `synced ${Math.max(1, Math.floor(ageMs / 60_000))}m ago`;
+      badge.title = `Last telemetry update at ${new Date(lastUpdatedMs).toLocaleTimeString()}`;
+    } else {
+      badge.className = 'live-status-freshness stale';
+      badge.textContent = `▲ stale · ${formatCompactAge(ageMs)}`;
+      badge.title = `Live collector has not pushed an update recently (last synced ${new Date(lastUpdatedMs).toLocaleString()})`;
+    }
+    liveStatusBar.appendChild(badge);
+  }
+
+  const bannerVisible = statusBanner && !statusBanner.classList.contains('hidden');
+  liveStatusBar.style.top = bannerVisible ? '46px' : '12px';
+  liveStatusBar.classList.remove('hidden');
+}
+
 function renderDiffHighlights() {
   diffHighlightsGroup.replaceChildren();
   if (diffHaloTag) {
-    diffHaloTag.textContent = state.diffHighlightEnabled ? 'HALO ON' : 'HALO OFF';
+    diffHaloTag.classList.toggle('hidden', !state.diffHighlightEnabled);
+    diffHaloTag.textContent = 'HALO ON';
   }
-  if (!state.diffHighlightEnabled || state.unseenChanges.size === 0) return;
+  // Never clutter Live Status operational cards with diff boxes; opt-in elsewhere
+  if (!state.diffHighlightEnabled || state.lens === 'status' || state.unseenChanges.size === 0) return;
 
   for (const entry of state.unseenChanges.values()) {
     const live = state.elementsById.get(entry.item.element_id);
@@ -3122,14 +3549,14 @@ function renderDiffHighlights() {
           width: tagW,
           height: 17,
           rx: 4,
-          fill: '#fbbf24',
+          fill: '#38bdf8',
         }),
       );
       const t = el('text', {
         x: b.left + 8 + tagW / 2,
         y: b.top - 2.5,
         'text-anchor': 'middle',
-        fill: '#121215',
+        fill: '#082032',
         'font-size': 9.2,
         'font-family': 'ui-monospace, "SF Mono", Menlo, monospace',
         'font-weight': '800',
@@ -3199,6 +3626,7 @@ function renderDiffDigestUi() {
   }
 
   renderDiffHighlights();
+  renderLiveStatusSummary();
 }
 
 // ============================================================================
@@ -3793,7 +4221,8 @@ function openInlineCardAt(worldX, worldY) {
   inlineCardTitle.value = '';
   inlineCardSubtitle.value = '';
   inlineCardMetric.value = '';
-  positionInlineEditor(inlineCardEditor, worldX, worldY, 288, 224);
+  if (inlineCardUrl) inlineCardUrl.value = '';
+  positionInlineEditor(inlineCardEditor, worldX, worldY, 288, 256);
   inlineCardEditor.classList.remove('hidden');
   setTimeout(() => inlineCardTitle.focus(), 10);
 }
@@ -3899,6 +4328,16 @@ async function submitInlineCard() {
   const title = inlineCardTitle.value.trim();
   const subtitle = inlineCardSubtitle.value.trim();
   const metric = inlineCardMetric.value.trim();
+  const rawUrl = inlineCardUrl ? inlineCardUrl.value.trim() : '';
+  let url = '';
+  if (rawUrl) {
+    url = safeExternalUrl(rawUrl);
+    if (!url) {
+      toast('Link URL must be a valid http:// or https:// URL.', 'err', 3400);
+      inlineCardUrl?.focus();
+      return;
+    }
+  }
   if (!title) {
     inlineCardTitle.focus();
     return;
@@ -3914,6 +4353,7 @@ async function submitInlineCard() {
       title,
       ...(subtitle ? { subtitle } : {}),
       ...(metric ? { metric } : {}),
+      ...(url ? { url } : {}),
       status: state.cardStatus,
       color: state.cardColor,
     },
@@ -4317,6 +4757,7 @@ function buildClonePayload(item, offsetX, offsetY, idRemap) {
     };
   }
   if (meta?.block === 'card') {
+    const safeUrl = safeExternalUrl(meta.url);
     return {
       block: 'card',
       ...(newId ? { element_id: newId } : {}),
@@ -4327,6 +4768,7 @@ function buildClonePayload(item, offsetX, offsetY, idRemap) {
       title: meta.title || item.element_title || 'Service',
       ...(meta.subtitle ? { subtitle: meta.subtitle } : {}),
       ...(meta.metric ? { metric: meta.metric } : {}),
+      ...(safeUrl ? { url: safeUrl } : {}),
       status: meta.status || 'healthy',
       color: meta.color || '#38bdf8',
     };
@@ -6334,6 +6776,7 @@ diffPopoverClose.addEventListener('click', () => {
 btnDiffHighlight.addEventListener('change', () => {
   state.diffHighlightEnabled = btnDiffHighlight.checked;
   renderDiffHighlights();
+  renderLiveStatusSummary();
 });
 btnDiffClear.addEventListener('click', markDiffSeen);
 
@@ -6513,7 +6956,7 @@ inlineStickyBody.addEventListener('keydown', (e) => {
 
 inlineCardSave.addEventListener('click', () => void submitInlineCard());
 inlineCardCancel.addEventListener('click', dismissInlineEditors);
-for (const inp of [inlineCardTitle, inlineCardSubtitle, inlineCardMetric]) {
+for (const inp of [inlineCardTitle, inlineCardSubtitle, inlineCardMetric, inlineCardUrl].filter(Boolean)) {
   inp.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
@@ -6758,16 +7201,18 @@ function connectEvents() {
 
       for (const item of ev.upserted ?? []) {
         const k = compKey(item.tile_key, item.range_key);
+        const prevByKey = state.elements.get(k);
         const prevById = state.elementsById.get(item.element_id);
-        const existed = state.elements.has(k) || Boolean(prevById);
-        const sameRev = prevById && prevById.revision && prevById.revision === item.revision;
+        const prev = prevByKey || prevById || null;
+        const existed = Boolean(prev);
+        const sameRev = prev && prev.revision && prev.revision === item.revision;
         if (prevById && compKey(prevById.tile_key, prevById.range_key) !== k) {
           state.elements.delete(compKey(prevById.tile_key, prevById.range_key));
         }
         state.elements.set(k, item);
         changed = true;
         if (!sameRev) {
-          recordUnseenChange(item, existed);
+          recordUnseenChange(item, existed, prev);
         }
         if (!existed) newlySynced.push(item);
       }

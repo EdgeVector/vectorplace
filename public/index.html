@@ -219,6 +219,7 @@
           <input id="inline-card-title" type="text" maxlength="80" class="inline-input-title" placeholder="Service or component name…" />
           <input id="inline-card-subtitle" type="text" maxlength="100" class="inline-input-sub mono" placeholder="Runtime, port, or role (optional)…" />
           <input id="inline-card-metric" type="text" maxlength="64" class="inline-input-sub mono" placeholder="Live metric e.g. p99 48ms · 98.3% warm (optional)…" />
+          <input id="inline-card-url" type="text" maxlength="512" class="inline-input-sub mono" placeholder="Link URL e.g. https://github.com/... (optional)…" />
           <div class="inline-editor-bar">
             <span class="muted-hint">↵ save · Esc cancel</span>
             <div class="popover-btn-group">
@@ -282,6 +283,7 @@
           </button>
           <button id="sel-metric-btn" type="button" class="sel-btn mono" title="Add or edit live metric strip">+ Metric</button>
         </div>
+        <a id="sel-open-url" class="sel-btn sel-url-btn hidden" target="_blank" rel="noopener noreferrer" title="Open linked URL">Open ↗</a>
 
         <span class="bar-sep"></span>
         <button id="sel-connect-btn" type="button" class="sel-btn" title="Draw a bound orthogonal connector from this element">Connect ↗</button>
@@ -310,6 +312,9 @@
 
       <!-- Schema / Read-only / Layer 2 Notice -->
       <div id="status-banner" class="status-banner hidden"></div>
+
+      <!-- Live Status Lens Rollup & Color Legend (shown only in Live Status lens) -->
+      <div id="live-status-bar" class="live-status-bar hidden" role="status" aria-label="Service health summary"></div>
 
       <!-- First-Run Empty-Canvas Welcome Card (Prism Style) -->
       <div id="empty-welcome" class="empty-welcome hidden">
@@ -547,6 +552,7 @@
           <div class="kv-row"><span class="kv-k">Hash (tile)</span><span id="insp-tile" class="kv-v mono"></span></div>
           <div class="kv-row"><span class="kv-k">Range</span><span id="insp-range" class="kv-v mono"></span></div>
           <div class="kv-row"><span class="kv-k">Bounds</span><span id="insp-bounds" class="kv-v mono"></span></div>
+          <div class="kv-row hidden" id="insp-url-row"><span class="kv-k">Link</span><a id="insp-url" class="kv-v kv-link mono" target="_blank" rel="noopener noreferrer"></a></div>
           <div class="kv-row hidden" id="insp-frame-row"><span class="kv-k">Contains</span><span id="insp-frame-count" class="kv-v mono"></span></div>
           <div class="kv-row hidden" id="insp-revision-row"><span class="kv-k">Revision</span><span id="insp-revision" class="kv-v mono"></span></div>
           <div class="kv-row"><span class="kv-k">Placed</span><span id="insp-time" class="kv-v"></span></div>
@@ -604,14 +610,14 @@
     <div class="popover-header">
       <div class="popover-title-group">
         <span class="popover-title">Recent Updates</span>
-        <span id="diff-popover-badge" class="badge-amber">0 unseen</span>
+        <span id="diff-popover-badge" class="badge-diff">0 unseen</span>
       </div>
       <button id="diff-popover-close" type="button" class="icon-btn" aria-label="Close">✕</button>
     </div>
 
     <div class="diff-toolbar">
       <label class="mode-toggle">
-        <input type="checkbox" id="btn-diff-highlight" checked />
+        <input type="checkbox" id="btn-diff-highlight" />
         <span>Highlight on Canvas</span>
       </label>
       <button id="btn-diff-clear" type="button" class="mini-btn">Mark All Seen</button>
@@ -820,6 +826,11 @@
         <label id="be-row-metric" class="modal-field hidden">
           <span class="modal-field-label">Live Metric (optional)</span>
           <input id="be-metric" type="text" maxlength="64" class="modal-input mono" placeholder="e.g. p99 48ms · 98.3% warm" />
+        </label>
+
+        <label id="be-row-url" class="modal-field hidden">
+          <span class="modal-field-label">Link URL (optional)</span>
+          <input id="block-url-input" type="text" maxlength="512" class="modal-input mono" placeholder="https://github.com/..." />
         </label>
 
         <label id="be-row-body" class="modal-field hidden">

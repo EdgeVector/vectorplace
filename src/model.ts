@@ -47,6 +47,7 @@ const CTRL_CHARS_RE = /[\u0000-\u001f\u007f]/g;
 const FORBIDDEN_RECORD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 export const MAX_METRIC_LEN = 64;
+export const MAX_URL_LEN = 256;
 export const MAX_ARROW_LABEL_LEN = 64;
 export const MAX_REACTIONS_KEYS = 8;
 export const MAX_REACTION_COUNT = 9999;
@@ -84,6 +85,42 @@ function cleanSingleLine(value: unknown, maxLen: number): string {
 function cleanIdentifier(value: unknown, maxLen = 64): string {
   if (typeof value !== 'string') return '';
   return value.replace(CTRL_CHARS_RE, '').trim().slice(0, maxLen);
+}
+
+export function sanitizeHttpUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const cleaned = value.replace(CTRL_CHARS_RE, '').trim();
+  if (!cleaned) return undefined;
+  const candidate = cleaned.slice(0, MAX_URL_LEN);
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return undefined;
+  }
+  if (!parsed.hostname) {
+    return undefined;
+  }
+  const href = parsed.href;
+  if (href.length <= MAX_URL_LEN) return href;
+  return href.slice(0, MAX_URL_LEN).replace(/%[0-9a-fA-F]?$/, '');
+}
+
+export function sanitizeUpdatedMs(value: unknown): number | undefined {
+  let n: number;
+  if (typeof value === 'number') {
+    n = value;
+  } else if (typeof value === 'string' && value.trim().length > 0) {
+    n = Number(value.trim());
+  } else {
+    return undefined;
+  }
+  if (!Number.isFinite(n)) return undefined;
+  const floored = Math.floor(n);
+  return floored > 0 ? floored : undefined;
 }
 
 export function sanitizeReactions(raw: unknown): Record<string, number> | undefined {
@@ -198,6 +235,8 @@ export interface MetaPrimitive {
   color?: string;
   node_id?: string;
   metric?: string; // live telemetry strip on Service Cards (<= 64 chars)
+  updated_ms?: number; // last update epoch ms (finite positive integer)
+  url?: string; // optional http(s) deep-link on Service Cards (<= 256 chars)
   reactions?: Record<string, number>; // micro-reaction counts on Cards/Stickies e.g. { "🚀": 2, "✓": 1 } (max 8 keys)
   // Bound connector fields (block: 'arrow')
   from_id?: string; // target element_id or node_id
@@ -415,6 +454,14 @@ export function sanitizePrimitives(
       if (typeof obj.metric === 'string') {
         const metric = cleanSingleLine(obj.metric, MAX_METRIC_LEN);
         if (metric) meta.metric = metric;
+      }
+      if (obj.updated_ms !== undefined) {
+        const updatedMs = sanitizeUpdatedMs(obj.updated_ms);
+        if (updatedMs !== undefined) meta.updated_ms = updatedMs;
+      }
+      if (obj.url !== undefined) {
+        const url = sanitizeHttpUrl(obj.url);
+        if (url) meta.url = url;
       }
       if (obj.reactions !== undefined) {
         const reactions = sanitizeReactions(obj.reactions);

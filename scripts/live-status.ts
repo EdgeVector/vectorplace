@@ -20,6 +20,21 @@ interface CardUpdate {
   status: CardStatus;
   metric: string;
   subtitle?: string;
+  url?: string;
+}
+
+interface GhRun {
+  workflowName: string;
+  status: string;
+  conclusion: string | null;
+  updatedAt: string;
+  url?: string;
+}
+
+interface WorkflowBucket {
+  name: string;
+  latestCompleted: GhRun | null;
+  active: GhRun | null;
 }
 
 interface RemoteElement {
@@ -190,6 +205,7 @@ function buildSeedPlan() {
         subtitle: repo,
         status: 'neutral',
         metric: 'checking main…',
+        url: `https://github.com/${repo}/actions`,
         x: ORIGIN_X + 28 + idx * 256,
         y: ORIGIN_Y + 544,
         w: 236,
@@ -259,7 +275,7 @@ async function collectLocalSignals(): Promise<Record<string, CardUpdate>> {
     const flushMs = meanUs > 0 ? `${(meanUs / 1000).toFixed(2)}ms` : '0ms';
     out['ls-daemon'] = {
       status: meanUs > 15_000 ? 'warn' : 'healthy',
-      subtitle: `${build.replace(/^0\.1\.0-/, '')} · UDS`,
+      subtitle: `${build.replace(/^0\.1\.0-/, '').replace(/\.g[0-9a-f]+$/, '')} · UDS`,
       metric: `${warmPct}% warm · ${flushMs} · up ${fmtUptime(uptimeS)}`,
     };
     out['ls-spools'] = {
@@ -293,11 +309,197 @@ async function collectLocalSignals(): Promise<Record<string, CardUpdate>> {
   return out;
 }
 
-async function collectGitHubSignals(): Promise<Record<string, CardUpdate>> {
-  const out: Record<string, CardUpdate> = {};
+function isLowSignalWorkflow(name: string): boolean {
+  const lower = name.trim().toLowerCase();
+  return (
+    lower === 'dependabot updates' ||
+    lower.startsWith('dependabot') ||
+    lower === 'codeql' ||
+    lower.startsWith('codeql')
+  );
+}
+
+function isCiRequiredWorkflow(name: string): boolean {
+  const lower = name.trim().toLowerCase();
+  return lower === 'ci-required' || lower === 'ci required';
+}
+
+function isFailureConclusion(conclusion: string | null | undefined): boolean {
+  return conclusion === 'failure' || conclusion === 'timed_out' || conclusion === 'action_required';
+}
+
+function shortWorkflowName(raw: string): string {
+  const trimmed = String(raw || 'ci').trim();
+  const lower = trimmed.toLowerCase();
+  if (lower === 'ci-required' || lower === 'ci required') return 'ci-required';
+  if (lower === 'dependabot updates' || lower.startsWith('dependabot')) return 'dependabot';
+  if (lower === 'dev sharing' || lower.startsWith('dev sharing')) return 'dev-share';
+  if (lower === 'install-proof' || lower.includes('install-proof')) return 'install-proof';
+  const stripped = trimmed
+    .replace(/^check\s+daily\s+install\s+run\s+(?=\S)/i, '')
+    .replace(/^check\s+daily\s+(?=\S)/i, '')
+    .trim();
+  const clean = (stripped || trimmed).replace(/\s+/g, ' ');
+  return clean.length <= 14 ? clean : clean.slice(0, 14).trimEnd();
+}
+
+function fmtAge(iso: string): string {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return '?';
+  const minsAgo = Math.max(0, Math.round((Date.now() - ms) / 60_000));
+  if (minsAgo < 60) return `${minsAgo}m`;
+  const hours = Math.round(minsAgo / 60);
+  if (hours < 48) return `${hours}h`;
+  return `${Math.round(hours / 24)}d`;
+}
+
+function runUpdatedMs(run: GhRun | null): number {
+  if (!run?.updatedAt) return 0;
+  const ms = Date.parse(run.updatedAt);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function isStartupFailure(conclusion: string | null | undefined): boolean {
+  return conclusion === 'startup_failure';
+}
+
+function isKnownStatus(status: string | undefined): status is 'healthy' | 'warn' | 'degraded' {
+  return status === 'healthy' || status === 'warn' || status === 'degraded';
+}
+
+function summarizeWorkflowRuns(
+  runs: GhRun[],
+  repo: string,
+  priorStatus?: CardStatus,
+): CardUpdate | null {
+  const fallbackUrl = `https://github.com/${repo}/actions`;
+  if (runs.length === 0) {
+    return { status: 'neutral', metric: 'no recent main runs', url: fallbackUrl };
+  }
+
+  const byWorkflow = new Map<string, WorkflowBucket>();
+  for (const run of runs) {
+    const name = String(run.workflowName || 'workflow').trim() || 'workflow';
+    let bucket = byWorkflow.get(name);
+    if (!bucket) {
+      bucket = { name, latestCompleted: null, active: null };
+      byWorkflow.set(name, bucket);
+    }
+    if (
+      (run.status === 'in_progress' || run.status === 'queued') &&
+      (!bucket.active || runUpdatedMs(run) > runUpdatedMs(bucket.active))
+    ) {
+      bucket.active = run;
+    }
+    if (
+      run.status === 'completed' &&
+      run.conclusion &&
+      run.conclusion !== 'skipped' &&
+      run.conclusion !== 'cancelled' &&
+      (!bucket.latestCompleted || runUpdatedMs(run) > runUpdatedMs(bucket.latestCompleted))
+    ) {
+      bucket.latestCompleted = run;
+    }
+  }
+
+  const allWorkflows = [...byWorkflow.values()];
+  const primaryWorkflows = allWorkflows.filter((wf) => !isLowSignalWorkflow(wf.name));
+  const candidates = primaryWorkflows.length > 0 ? primaryWorkflows : allWorkflows;
+
+  // 1. Any primary workflow whose latest completed run failed surfaces immediately (never masked)
+  const failedWorkflows = candidates
+    .filter((wf) => wf.latestCompleted && isFailureConclusion(wf.latestCompleted.conclusion))
+    .sort((a, b) => {
+      const aCi = isCiRequiredWorkflow(a.name) ? 1 : 0;
+      const bCi = isCiRequiredWorkflow(b.name) ? 1 : 0;
+      if (aCi !== bCi) return bCi - aCi;
+      return runUpdatedMs(b.latestCompleted) - runUpdatedMs(a.latestCompleted);
+    });
+  if (failedWorkflows.length > 0) {
+    const chosen = failedWorkflows[0];
+    const failRun = chosen.latestCompleted!;
+    return {
+      status: 'degraded',
+      metric: `main FAIL · ${shortWorkflowName(chosen.name)}`,
+      url: failRun.url || fallbackUrl,
+    };
+  }
+
+  // 2. Otherwise select primary completed workflow (ci-required preferred, else newest completed)
+  const completedCandidates = candidates
+    .filter((wf) => wf.latestCompleted !== null)
+    .sort((a, b) => {
+      const aCi = isCiRequiredWorkflow(a.name) ? 1 : 0;
+      const bCi = isCiRequiredWorkflow(b.name) ? 1 : 0;
+      if (aCi !== bCi) return bCi - aCi;
+      return runUpdatedMs(b.latestCompleted) - runUpdatedMs(a.latestCompleted);
+    });
+  const primaryCompleted = completedCandidates[0] ?? null;
+
+  const activeCandidates = candidates.filter((wf) => wf.active !== null);
+  const activeWf =
+    activeCandidates.find((wf) => isCiRequiredWorkflow(wf.name)) ?? activeCandidates[0] ?? null;
+
+  if (primaryCompleted?.latestCompleted?.conclusion === 'success') {
+    if (activeWf?.active) {
+      return {
+        status: 'healthy',
+        metric: `main ✓ · ↻ ${shortWorkflowName(activeWf.name)}`,
+        url: activeWf.active.url || fallbackUrl,
+      };
+    }
+    const okRun = primaryCompleted.latestCompleted;
+    return {
+      status: 'healthy',
+      metric: `main ✓ · ${shortWorkflowName(primaryCompleted.name)} · ${fmtAge(okRun.updatedAt)}`,
+      url: okRun.url || fallbackUrl,
+    };
+  }
+
+  // Transient GitHub Actions startup_failure -> warn (not unknown/neutral)
+  if (primaryCompleted?.latestCompleted && isStartupFailure(primaryCompleted.latestCompleted.conclusion)) {
+    const errRun = primaryCompleted.latestCompleted;
+    return {
+      status: 'warn',
+      metric: `ci startup err · ${shortWorkflowName(primaryCompleted.name)}`,
+      url: errRun.url || fallbackUrl,
+    };
+  }
+
+  // All recent runs still in flight -> preserve previously known status instead of falling back to unknown
+  if (activeWf?.active) {
+    const preserved: CardStatus = isKnownStatus(priorStatus) ? priorStatus : 'neutral';
+    return {
+      status: preserved,
+      metric:
+        preserved === 'healthy'
+          ? `main ✓ · ↻ ${shortWorkflowName(activeWf.name)}`
+          : `↻ running · ${shortWorkflowName(activeWf.name)}`,
+      url: activeWf.active.url || fallbackUrl,
+    };
+  }
+
+  const latest = primaryCompleted?.latestCompleted ?? runs[0];
+  return {
+    status: isKnownStatus(priorStatus) ? priorStatus : 'neutral',
+    metric: `${latest.conclusion ?? latest.status} · ${shortWorkflowName(latest.workflowName)}`,
+    url: latest.url || fallbackUrl,
+  };
+}
+
+async function collectGitHubSignals(
+  existing: Map<string, RemoteElement>,
+): Promise<Record<string, CardUpdate | null>> {
+  const out: Record<string, CardUpdate | null> = {};
   await Promise.all(
     REPOS.map(async (repo) => {
       const id = repoCardId(repo);
+      const fallbackUrl = `https://github.com/${repo}/actions`;
+      const prevMeta = (existing.get(id)?.primitives ?? []).find((p) => p && p.t === 'meta') as
+        | { status?: CardStatus }
+        | undefined;
+      const priorStatus = prevMeta?.status;
+
       const res = await runCmd([
         'gh',
         'run',
@@ -307,42 +509,24 @@ async function collectGitHubSignals(): Promise<Record<string, CardUpdate>> {
         '--branch',
         'main',
         '--limit',
-        '5',
+        '30',
         '--json',
-        'workflowName,status,conclusion,updatedAt',
+        'workflowName,status,conclusion,updatedAt,url',
       ]);
       if (!res.ok) {
-        out[id] = { status: 'neutral', metric: 'gh status unavailable' };
+        // Transient probe failure: preserve known state (lets UI age into Stale) instead of wiping to Unknown
+        out[id] = isKnownStatus(priorStatus)
+          ? null
+          : { status: 'neutral', metric: 'gh status unavailable', url: fallbackUrl };
         return;
       }
       try {
-        const runs = JSON.parse(res.stdout) as Array<{
-          workflowName: string;
-          status: string;
-          conclusion: string | null;
-          updatedAt: string;
-        }>;
-        const meaningful = runs.filter((r) => r.conclusion !== 'skipped' && r.conclusion !== 'cancelled');
-        const latest = meaningful[0] ?? runs[0];
-        if (!latest) {
-          out[id] = { status: 'neutral', metric: 'no recent main runs' };
-          return;
-        }
-        const wf = latest.workflowName.slice(0, 18);
-        const running = runs.find((r) => r.status === 'in_progress' || r.status === 'queued');
-        if (latest.conclusion === 'failure' || latest.conclusion === 'timed_out') {
-          out[id] = { status: 'degraded', metric: `main FAIL · ${wf}` };
-        } else if (running) {
-          out[id] = { status: 'warn', metric: `running · ${running.workflowName.slice(0, 22)}` };
-        } else if (latest.conclusion === 'success') {
-          const minsAgo = Math.max(0, Math.round((Date.now() - Date.parse(latest.updatedAt)) / 60_000));
-          const ago = minsAgo < 60 ? `${minsAgo}m` : `${Math.round(minsAgo / 60)}h`;
-          out[id] = { status: 'healthy', metric: `main ✓ · ${wf} · ${ago}` };
-        } else {
-          out[id] = { status: 'neutral', metric: `${latest.conclusion ?? latest.status} · ${wf}` };
-        }
+        const runs = JSON.parse(res.stdout) as GhRun[];
+        out[id] = summarizeWorkflowRuns(Array.isArray(runs) ? runs : [], repo, priorStatus);
       } catch {
-        out[id] = { status: 'neutral', metric: 'parse error' };
+        out[id] = isKnownStatus(priorStatus)
+          ? null
+          : { status: 'neutral', metric: 'parse error', url: fallbackUrl };
       }
     }),
   );
@@ -386,29 +570,36 @@ async function seedBoard(): Promise<number> {
   return count;
 }
 
-let cachedGh: Record<string, CardUpdate> = {};
+const HEARTBEAT_MS = 180_000;
+let cachedGh: Record<string, CardUpdate | null> = {};
 let lastGhAt = 0;
 
 async function syncOnce(forceGh = false): Promise<number> {
-  const local = await collectLocalSignals();
-  if (REPOS.length > 0 && (forceGh || Date.now() - lastGhAt >= 60_000)) {
-    cachedGh = await collectGitHubSignals();
-    lastGhAt = Date.now();
-  }
-  const desired: Record<string, CardUpdate> = { ...cachedGh, ...local };
   const existing = await fetchElements();
+  const local = await collectLocalSignals();
+  const now = Date.now();
+  if (REPOS.length > 0 && (forceGh || now - lastGhAt >= 60_000)) {
+    cachedGh = await collectGitHubSignals(existing);
+    lastGhAt = now;
+  }
+  const desired: Record<string, CardUpdate | null> = { ...cachedGh, ...local };
   const updates: Array<Record<string, unknown>> = [];
 
   for (const [id, next] of Object.entries(desired)) {
+    if (!next) continue;
     const el = existing.get(id);
     if (!el) continue;
     const meta = (el.primitives ?? []).find((p) => p && p.t === 'meta') as
-      | { status?: string; metric?: string; subtitle?: string }
+      | { status?: string; metric?: string; subtitle?: string; url?: string; updated_ms?: number }
       | undefined;
+    const heartbeatDue =
+      next.status !== 'neutral' && now - Number(meta?.updated_ms || 0) >= HEARTBEAT_MS;
     if (
+      !heartbeatDue &&
       meta?.status === next.status &&
       (meta?.metric ?? '') === next.metric &&
-      (next.subtitle === undefined || (meta?.subtitle ?? '') === next.subtitle)
+      (next.subtitle === undefined || (meta?.subtitle ?? '') === next.subtitle) &&
+      (next.url === undefined || (meta?.url ?? '') === next.url)
     ) {
       continue;
     }
@@ -419,6 +610,7 @@ async function syncOnce(forceGh = false): Promise<number> {
         status: next.status,
         metric: next.metric,
         ...(next.subtitle !== undefined ? { subtitle: next.subtitle } : {}),
+        ...(next.url !== undefined ? { url: next.url } : {}),
       },
     });
   }

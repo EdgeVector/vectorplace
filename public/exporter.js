@@ -74,7 +74,7 @@ function isFrameItem(item) {
   return getItemMeta(item)?.block === 'frame';
 }
 
-function isCardItem(item) {
+export function isCardItem(item) {
   if (!item) return false;
   if (item.element_kind === 'card') return true;
   return getItemMeta(item)?.block === 'card';
@@ -257,6 +257,15 @@ function extractArrowStyle(item, meta, defaultStroke) {
   return { stroke: safeColor(stroke, defaultStroke), sw, dashed, arrow };
 }
 
+function normalizeConnectorStroke(rawStroke, theme) {
+  const quietSlate = theme === 'light' ? '#9ca3af' : '#4b505c';
+  const lower = String(rawStroke ?? '').trim().toLowerCase();
+  if (!lower || lower === '#60a5fa' || lower === '#38bdf8') {
+    return quietSlate;
+  }
+  return safeColor(rawStroke, quietSlate);
+}
+
 function resolveBoundArrowFallback(item, lookupMap, theme) {
   const meta = getItemMeta(item);
   if (!meta?.from_id || !meta?.to_id) return null;
@@ -266,13 +275,13 @@ function resolveBoundArrowFallback(item, lookupMap, theme) {
 
   const { start, end } = pickOptimalPorts(fromEl, toEl, meta.from_port, meta.to_port);
   const geom = buildOrthogonalPath(start, end);
-  const defaultStroke = theme === 'light' ? '#64748b' : '#94a3b8';
+  const defaultStroke = theme === 'light' ? '#9ca3af' : '#4b505c';
   const style = extractArrowStyle(item, meta, defaultStroke);
   const label = extractArrowLabel(item, meta);
 
   return {
     pathD: geom.pathD,
-    stroke: style.stroke,
+    stroke: normalizeConnectorStroke(style.stroke, theme),
     sw: style.sw,
     dashed: style.dashed,
     arrow: style.arrow,
@@ -286,7 +295,7 @@ function resolveBoundArrowFallback(item, lookupMap, theme) {
 function normalizeResolvedArrow(raw, item, theme) {
   if (!raw || typeof raw !== 'object') return null;
   const meta = getItemMeta(item);
-  const defaultStroke = theme === 'light' ? '#64748b' : '#94a3b8';
+  const defaultStroke = theme === 'light' ? '#9ca3af' : '#4b505c';
   let pathD = typeof raw.pathD === 'string' ? raw.pathD : typeof raw.d === 'string' ? raw.d : '';
 
   if (!pathD && Array.isArray(raw.points) && raw.points.length >= 2) {
@@ -301,7 +310,7 @@ function normalizeResolvedArrow(raw, item, theme) {
   const style = extractArrowStyle(item, meta, defaultStroke);
   return {
     pathD,
-    stroke: safeColor(raw.stroke ?? style.stroke, defaultStroke),
+    stroke: normalizeConnectorStroke(raw.stroke ?? style.stroke, theme),
     sw: safeNum(raw.sw ?? style.sw, 2),
     dashed: raw.dashed !== undefined ? Boolean(raw.dashed) : style.dashed,
     arrow: raw.arrow !== undefined ? Boolean(raw.arrow) : style.arrow,
@@ -507,6 +516,275 @@ function resolvePinCenter(item, lookupMap) {
   };
 }
 
+const CARD_STATUS_STYLES = {
+  healthy: {
+    symbol: '●',
+    badge: 'HEALTHY',
+    dot: '#22c55e',
+    lightDot: '#16a34a',
+    darkText: '#4ade80',
+    lightText: '#15803d',
+    darkBg: '#181c20',
+    lightBg: '#ffffff',
+    darkMetric: '#86efac',
+    lightMetric: '#15803d',
+  },
+  warn: {
+    symbol: '▲',
+    badge: 'WARN',
+    dot: '#f59e0b',
+    lightDot: '#d97706',
+    darkText: '#fbbf24',
+    lightText: '#b45309',
+    darkBg: '#221c13',
+    lightBg: '#fffbeb',
+    darkMetric: '#fbbf24',
+    lightMetric: '#b45309',
+  },
+  degraded: {
+    symbol: '✕',
+    badge: 'DEGRADED',
+    dot: '#f43f5e',
+    lightDot: '#e11d48',
+    darkText: '#fb7185',
+    lightText: '#be123c',
+    darkBg: '#26141a',
+    lightBg: '#fff1f2',
+    darkMetric: '#fb7185',
+    lightMetric: '#be123c',
+  },
+  neutral: {
+    symbol: '?',
+    badge: 'UNKNOWN',
+    dot: '#71717a',
+    lightDot: '#71717a',
+    darkText: '#a1a1aa',
+    lightText: '#52525b',
+    darkBg: '#1a1a1f',
+    lightBg: '#ffffff',
+    darkMetric: '#a1a1aa',
+    lightMetric: '#52525b',
+  },
+};
+
+function hexToRgba(hex, alpha) {
+  if (typeof hex !== 'string') return `rgba(56, 189, 248, ${alpha})`;
+  const clean = hex.trim().replace(/^#/, '');
+  let r = 56;
+  let g = 189;
+  let b = 248;
+  if (clean.length === 3) {
+    r = parseInt(clean[0] + clean[0], 16);
+    g = parseInt(clean[1] + clean[1], 16);
+    b = parseInt(clean[2] + clean[2], 16);
+  } else if (clean.length >= 6) {
+    r = parseInt(clean.slice(0, 2), 16);
+    g = parseInt(clean.slice(2, 4), 16);
+    b = parseInt(clean.slice(4, 6), 16);
+  }
+  if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) {
+    return `rgba(56, 189, 248, ${alpha})`;
+  }
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+function truncateCardText(text, maxChars) {
+  const clean = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (maxChars <= 1) return clean.slice(0, 1);
+  if (clean.length <= maxChars) return clean;
+  return `${clean.slice(0, maxChars - 1).trimEnd()}…`;
+}
+
+function wrapCardLines(text, maxChars, maxLines) {
+  const normalized = String(text ?? '').replace(/\r\n?/g, '\n').trim();
+  if (!normalized) return [];
+  const limit = Math.max(8, maxChars);
+  const paras = normalized.split('\n');
+  const lines = [];
+  let truncated = false;
+
+  const push = (l) => {
+    if (lines.length >= maxLines) {
+      truncated = true;
+      return false;
+    }
+    lines.push(l);
+    return true;
+  };
+
+  for (let pi = 0; pi < paras.length; pi++) {
+    const para = paras[pi].trim();
+    if (!para) {
+      if (lines.length > 0 && lines[lines.length - 1] !== '' && pi < paras.length - 1) {
+        if (!push('')) break;
+      }
+      continue;
+    }
+    const words = para.split(/\s+/);
+    let cur = '';
+    for (const word of words) {
+      if (word.length > limit) {
+        if (cur) {
+          if (!push(cur)) break;
+          cur = '';
+        }
+        let off = 0;
+        while (off < word.length) {
+          const chunk = word.slice(off, off + limit);
+          off += limit;
+          if (off < word.length) {
+            if (!push(chunk)) break;
+          } else {
+            cur = chunk;
+          }
+        }
+        if (truncated) break;
+        continue;
+      }
+      const cand = cur ? `${cur} ${word}` : word;
+      if (cand.length <= limit) {
+        cur = cand;
+      } else {
+        if (!push(cur)) {
+          cur = '';
+          break;
+        }
+        cur = word;
+      }
+    }
+    if (truncated) break;
+    if (cur && !push(cur)) break;
+  }
+
+  while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
+  if (truncated && lines.length > 0) {
+    const last = lines[lines.length - 1].replace(/…+$/, '').trimEnd();
+    lines[lines.length - 1] = last.length >= limit ? `${last.slice(0, limit - 1).trimEnd()}…` : `${last}…`;
+  }
+  return lines;
+}
+
+export function serializeCardItem(item, theme = 'dark') {
+  const isLight = theme === 'light';
+  const meta = getItemMeta(item) || {};
+  const statusId = CARD_STATUS_STYLES[meta.status] ? meta.status : 'healthy';
+  const st = CARD_STATUS_STYLES[statusId];
+  const spineColor = isLight ? st.lightDot : st.dot;
+
+  const tx = safeNum(item.bounds_left);
+  const ty = safeNum(item.bounds_top);
+  const w = Math.max(80, safeNum(item.bounds_width, 220));
+  const h = Math.max(60, safeNum(item.bounds_height, 118));
+
+  const title = meta.title || item.element_title || 'Service';
+  const subtitle = meta.subtitle || '';
+  const metric = meta.metric || '';
+  const nodeId = meta.node_id || '';
+
+  const cardFill = isLight ? st.lightBg : st.darkBg;
+  let cardStroke;
+  let cardStrokeWidth = 1.15;
+  if (statusId === 'degraded') {
+    cardStroke = hexToRgba(spineColor, 0.72);
+    cardStrokeWidth = 1.5;
+  } else if (statusId === 'warn') {
+    cardStroke = hexToRgba(spineColor, 0.52);
+    cardStrokeWidth = 1.3;
+  } else if (statusId === 'healthy') {
+    cardStroke = hexToRgba(spineColor, isLight ? 0.42 : 0.36);
+    cardStrokeWidth = 1.25;
+  } else {
+    cardStroke = isLight ? '#dcdce0' : '#2c2c34';
+  }
+
+  const inner = [
+    `      <rect x="0" y="0" width="${w}" height="${h}" rx="10" fill="${escapeXml(cardFill)}" stroke="${escapeXml(cardStroke)}" stroke-width="${cardStrokeWidth}" />`,
+    `      <path d="M 4.5 0.5 L 1 0.5 Q 0.5 0.5 0.5 10 L 0.5 ${safeNum(Math.max(10, h - 10))} Q 0.5 ${safeNum(h - 0.5)} 4.5 ${safeNum(h - 0.5)} L 4.5 0.5 Z" fill="${escapeXml(spineColor)}" />`,
+  ];
+
+  // Top-right tinted status badge pill (● HEALTHY / ▲ WARN / ✕ DEGRADED / ○ NEUTRAL)
+  const badgeLabel = `${st.symbol} ${st.badge}`;
+  const pillW = Math.round(badgeLabel.length * 6.0 + 14);
+  const pillH = 18;
+  const pillX = safeNum(Math.max(14, w - 10 - pillW));
+  const pillY = 8;
+  const pillFill = hexToRgba(spineColor, isLight ? 0.12 : statusId === 'neutral' ? 0.14 : 0.16);
+  const pillStroke = hexToRgba(spineColor, isLight ? 0.3 : 0.34);
+  const badgeTextFill = isLight ? st.lightText : st.darkText;
+
+  inner.push(
+    `      <rect x="${pillX}" y="${pillY}" width="${pillW}" height="${pillH}" rx="5" fill="${escapeXml(pillFill)}" stroke="${escapeXml(pillStroke)}" stroke-width="0.9" />`,
+    `      <text x="${safeNum(pillX + pillW / 2)}" y="${safeNum(pillY + 12.2)}" text-anchor="middle" fill="${escapeXml(badgeTextFill)}" font-size="9.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-weight="700" letter-spacing="0.03em">${escapeXml(badgeLabel)}</text>`,
+  );
+
+  // Optional uppercase node_id top-left
+  if (nodeId) {
+    const avail = pillX - 20;
+    const maxNodeChars = Math.floor(avail / 6.2);
+    if (maxNodeChars >= 3) {
+      const nidText = truncateCardText(String(nodeId).toUpperCase(), Math.min(20, maxNodeChars));
+      const nidFill = isLight ? '#71717a' : '#8e8e9a';
+      inner.push(
+        `      <text x="15" y="20" fill="${nidFill}" font-size="9.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-weight="600" letter-spacing="0.04em">${escapeXml(nidText)}</text>`,
+      );
+    }
+  }
+
+  // Body layout: bold title + wrapped subtitle + optional bottom metric strip
+  const stripH = metric ? (h < 92 ? 22 : 28) : 0;
+  const ruleY = metric ? safeNum(h - stripH) : h;
+  const headerBottom = 28;
+  const bodyBottom = metric ? ruleY - 4 : h - 10;
+
+  const maxTitleChars = Math.max(10, Math.floor((w - 28) / 8.3));
+  const titleY = subtitle
+    ? Math.max(44, Math.min(bodyBottom - 16, Math.round(headerBottom + (bodyBottom - headerBottom) * 0.36)))
+    : Math.max(46, Math.min(bodyBottom - 4, Math.round(headerBottom + (bodyBottom - headerBottom) * 0.56)));
+  const titleFill = isLight ? '#141417' : '#f4f4f5';
+
+  inner.push(
+    `      <text x="15" y="${safeNum(titleY)}" fill="${titleFill}" font-size="14.5" font-family="-apple-system, BlinkMacSystemFont, Inter, Segoe UI, sans-serif" font-weight="700">${escapeXml(truncateCardText(title, maxTitleChars))}</text>`,
+  );
+
+  if (subtitle && titleY + 14 <= bodyBottom) {
+    const subChars = Math.max(12, Math.floor((w - 28) / 6.9));
+    const maxSubLines = Math.max(1, Math.min(4, Math.floor((bodyBottom - titleY - 2) / 14)));
+    const lines =
+      maxSubLines === 1
+        ? [truncateCardText(subtitle, subChars)]
+        : wrapCardLines(subtitle, subChars, maxSubLines);
+    const subStartY = Math.min(bodyBottom, titleY + (bodyBottom - titleY <= 18 ? 15 : 17));
+    const subFill = isLight ? '#6b7280' : '#94a3b8';
+    for (let i = 0; i < lines.length; i++) {
+      const y = subStartY + i * 14;
+      if (y > bodyBottom) break;
+      inner.push(
+        `      <text x="15" y="${safeNum(y)}" fill="${subFill}" font-size="11" font-family="-apple-system, BlinkMacSystemFont, Inter, Segoe UI, sans-serif" font-weight="500">${escapeXml(lines[i])}</text>`,
+      );
+    }
+  }
+
+  if (metric) {
+    const metricMidY = safeNum(ruleY + stripH * 0.52);
+    const stripTint = hexToRgba(
+      spineColor,
+      isLight ? 0.08 : statusId === 'healthy' ? 0.08 : statusId === 'neutral' ? 0.07 : 0.13,
+    );
+    const dividerStroke = isLight ? '#ececef' : '#282832';
+    const metricFill = isLight ? st.lightMetric : st.darkMetric;
+    const maxMetricChars = Math.max(10, Math.floor((w - 30) / 6.3));
+
+    inner.push(
+      `      <rect x="11" y="${safeNum(ruleY + 3)}" width="${safeNum(Math.max(16, w - 22))}" height="${safeNum(Math.max(12, stripH - 6))}" rx="5" fill="${escapeXml(stripTint)}" />`,
+      `      <line x1="14" y1="${ruleY}" x2="${safeNum(w - 12)}" y2="${ruleY}" stroke="${dividerStroke}" stroke-width="1" />`,
+      `      <text x="15" y="${safeNum(metricMidY + 3.5)}" fill="${escapeXml(metricFill)}" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-weight="600">${escapeXml(truncateCardText(metric, maxMetricChars))}</text>`,
+    );
+  }
+
+  const titleAttr = item.element_title ? ` data-title="${escapeXml(item.element_title)}"` : '';
+  return `    <g transform="translate(${tx} ${ty})"${titleAttr}>\n${inner.join('\n')}\n    </g>`;
+}
+
 function serializePinItem(item, seqNum, bgColor, lookupMap) {
   const meta = getItemMeta(item) || {};
   const { cx, cy } = resolvePinCenter(item, lookupMap);
@@ -514,7 +792,7 @@ function serializePinItem(item, seqNum, bgColor, lookupMap) {
     meta.resolved || meta.pin_status === 'resolved' || meta.status === 'resolved',
   );
   const pending = meta.pin_status === 'pending' || meta.status === 'pending';
-  const fill = resolved ? '#a3e635' : pending ? '#fbbf24' : safeColor(meta.color, '#a78bfa');
+  const fill = resolved ? '#22c55e' : pending ? '#fbbf24' : safeColor(meta.color, '#a78bfa');
   const textFill = resolved || pending || fill === '#a78bfa' ? '#121215' : '#ffffff';
   const numText = resolved ? '✓' : String(meta.pin_number ?? seqNum);
   const dashAttr = pending ? ' stroke-dasharray="4 3"' : '';
@@ -654,6 +932,9 @@ export function buildStandaloneSvg(items, options = {}) {
     .sort(sortFn);
 
   const renderGroup = (item) => {
+    if (isCardItem(item)) {
+      return serializeCardItem(item, theme);
+    }
     const meta = getItemMeta(item);
     const blockKind = meta?.block || item.element_kind || '';
     const primLines = [];
