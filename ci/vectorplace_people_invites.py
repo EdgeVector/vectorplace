@@ -118,7 +118,10 @@ def await_invitation(address, operation, done):
         if done(result):
             return result
         if last_status in ("failed", "expired", "cancelled", "declined"):
-            fail("invitation_terminal", f"Invitation stopped with status {last_status}")
+            # People supplies fixed UI text and closed diagnostic labels only.
+            # Never emit the full receipt, which can contain the invitation.
+            detail = {key: result[key] for key in ("status", "error", "diagnostic") if key in result}
+            fail("invitation_terminal", json.dumps(detail, sort_keys=True))
         time.sleep(2)
     fail("invitation_deadline", f"Invitation remained {last_status}")
 
