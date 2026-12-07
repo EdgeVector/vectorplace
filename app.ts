@@ -13,6 +13,7 @@ import {
   APP_ID,
   ELEMENT_SCHEMA,
   getStampPreset,
+  sanitizeHttpUrl,
   STAMP_PRESETS,
   type CardStatus,
 } from './src/model.ts';
@@ -141,10 +142,10 @@ Commands:
   vectorplace canvases [--json]
   vectorplace place --stamp <id> [--x 0] [--y 0] [--title "..."] [--color "#38bdf8"] [--label "..."] [--db <id>] [--json]
   vectorplace sticky --text "..." [--title "..."] [--x 0] [--y 0] [--color "#facc15"] [--label "..."] [--db <id>] [--json]
-  vectorplace card --title "..." [--subtitle "..."] [--metric "..."] [--status healthy|warn|degraded|neutral] [--x 0] [--y 0] [--color "#38bdf8"] [--label "..."] [--db <id>] [--json]
+  vectorplace card --title "..." [--subtitle "..."] [--metric "..."] [--url "https://..."] [--status healthy|warn|degraded|neutral] [--x 0] [--y 0] [--color "#38bdf8"] [--label "..."] [--db <id>] [--json]
   vectorplace frame --title "..." [--x 0] [--y 0] [--w 760] [--h 440] [--color "#38bdf8"] [--label "..."] [--db <id>] [--json]
   vectorplace pin --text "..." [--title "..."] [--target <element_id>] [--x 0] [--y 0] [--color "#8b5cf6"] [--label "..."] [--db <id>] [--json]
-  vectorplace update --tile <t:c:r> --range <range> [--x <n>] [--y <n>] [--w <n>] [--h <n>] [--title "..."] [--subtitle "..."] [--body "..."] [--metric "..."] [--status healthy|warn|degraded|neutral] [--color "#..."] [--reply "..."] [--resolve | --reopen] [--label "..."] [--db <id>] [--json]
+  vectorplace update --tile <t:c:r> --range <range> [--x <n>] [--y <n>] [--w <n>] [--h <n>] [--title "..."] [--subtitle "..."] [--body "..."] [--metric "..."] [--url "https://..."] [--status healthy|warn|degraded|neutral] [--color "#..."] [--reply "..."] [--resolve | --reopen] [--label "..."] [--db <id>] [--json]
   vectorplace import-mermaid [<file> | --stdin | --source "..."] [--x 0] [--y 0] [--frame "Title"] [--label "..."] [--db <id>] [--json]
   vectorplace delete --tile <t:c:r> --range <range> [--db <id>] [--json]
   vectorplace roundtrip <text>
@@ -386,11 +387,20 @@ if (command === 'serve') {
 } else if (command === 'card') {
   const title = strFlag(flags, 'title') ?? positional[0];
   if (!title) {
-    console.error('Usage: vectorplace card --title "..." [--subtitle "..."] [--metric "..."] [--status healthy|warn|degraded|neutral] [--x 0] [--y 0] [--color "#38bdf8"] [--label "..."] [--db <id>] [--json]');
+    console.error('Usage: vectorplace card --title "..." [--subtitle "..."] [--metric "..."] [--url "https://..."] [--status healthy|warn|degraded|neutral] [--x 0] [--y 0] [--color "#38bdf8"] [--label "..."] [--db <id>] [--json]');
     process.exit(2);
   }
   const status = parseCardStatusFlag(strFlag(flags, 'status'));
   const metric = strFlag(flags, 'metric');
+  const rawUrl = strFlag(flags, 'url');
+  let url: string | undefined;
+  if (rawUrl !== undefined && rawUrl.trim().length > 0) {
+    url = sanitizeHttpUrl(rawUrl);
+    if (!url) {
+      console.error(`Invalid --url "${rawUrl}". Must be an http:// or https:// URL.`);
+      process.exit(2);
+    }
+  }
   const store = new VectorPlaceStore({
     database: strFlag(flags, 'db'),
     nodeLabel: strFlag(flags, 'label'),
@@ -403,6 +413,7 @@ if (command === 'serve') {
       title,
       subtitle: strFlag(flags, 'subtitle') ?? strFlag(flags, 'body'),
       ...(metric !== undefined ? { metric } : {}),
+      ...(url !== undefined ? { url } : {}),
       status,
       color: strFlag(flags, 'color') ?? '#38bdf8',
       width: optNumFlag(flags, 'w') ?? optNumFlag(flags, 'width'),
@@ -517,7 +528,7 @@ if (command === 'serve') {
   let tile = strFlag(flags, 'tile');
   let range = strFlag(flags, 'range');
   if ((!tile || !range) && !targetId) {
-    console.error('Usage: vectorplace update (--id <element_id|node_id> | --tile <t:c:r> --range <range>) [--x <n>] [--y <n>] [--title "..."] [--subtitle "..."] [--body "..."] [--metric "..."] [--status healthy|warn|degraded|neutral] [--color "#..."] [--reply "..."] [--resolve | --reopen] [--label "..."] [--db <id>] [--json]');
+    console.error('Usage: vectorplace update (--id <element_id|node_id> | --tile <t:c:r> --range <range>) [--x <n>] [--y <n>] [--title "..."] [--subtitle "..."] [--body "..."] [--metric "..."] [--url "https://..."] [--status healthy|warn|degraded|neutral] [--color "#..."] [--reply "..."] [--resolve | --reopen] [--label "..."] [--db <id>] [--json]');
     process.exit(2);
   }
   if (flags.resolve && flags.reopen) {
@@ -530,6 +541,20 @@ if (command === 'serve') {
   const body = strFlag(flags, 'body');
   const text = strFlag(flags, 'text');
   const metric = strFlag(flags, 'metric');
+  const rawUrl = strFlag(flags, 'url');
+  let url: string | undefined;
+  if (rawUrl !== undefined) {
+    if (rawUrl.trim().length === 0) {
+      url = '';
+    } else {
+      const sanitized = sanitizeHttpUrl(rawUrl);
+      if (!sanitized) {
+        console.error(`Invalid --url "${rawUrl}". Must be an http:// or https:// URL (or empty string to clear).`);
+        process.exit(2);
+      }
+      url = sanitized;
+    }
+  }
   const color = strFlag(flags, 'color');
   const reply = strFlag(flags, 'reply');
   const label = strFlag(flags, 'label');
@@ -540,6 +565,7 @@ if (command === 'serve') {
   if (body !== undefined) patch.body = body;
   if (text !== undefined) patch.text = text;
   if (metric !== undefined) patch.metric = metric;
+  if (url !== undefined) patch.url = url;
   if (status !== undefined) patch.status = status;
   if (color !== undefined) patch.color = color;
   if (reply !== undefined) {

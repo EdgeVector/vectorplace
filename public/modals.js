@@ -73,13 +73,26 @@ const CARD_STATUSES = [
   { id: 'healthy', label: 'Healthy', dot: '#10b981' },
   { id: 'warn', label: 'Warn', dot: '#f59e0b' },
   { id: 'degraded', label: 'Degraded', dot: '#f43f5e' },
-  { id: 'neutral', label: 'Neutral', dot: '#94a3b8' },
+  { id: 'neutral', label: 'Unknown', dot: '#94a3b8' },
 ];
 
 const PIN_STATUSES = [
   { id: 'open', label: 'Open', dot: '#8b5cf6' },
   { id: 'resolved', label: 'Resolved', dot: '#10b981' },
 ];
+
+function safeExternalUrl(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    return parsed.href;
+  } catch {
+    return '';
+  }
+}
 
 async function copyText(text) {
   try {
@@ -670,6 +683,8 @@ export function createModals(ctx) {
   const editSubtitleInput = document.getElementById('be-subtitle');
   const editMetricRow = document.getElementById('be-row-metric');
   const editMetricInput = document.getElementById('be-metric');
+  const editUrlRow = document.getElementById('be-row-url');
+  const editUrlInput = document.getElementById('block-url-input');
   const editBodyRow = document.getElementById('be-row-body');
   const editBodyLabel = document.getElementById('be-body-label');
   const editBodyInput = document.getElementById('be-body');
@@ -715,6 +730,7 @@ export function createModals(ctx) {
     editTitleRow.classList.add('hidden');
     editSubtitleRow.classList.add('hidden');
     if (editMetricRow) editMetricRow.classList.add('hidden');
+    if (editUrlRow) editUrlRow.classList.add('hidden');
     editBodyRow.classList.add('hidden');
     editStatusRow.classList.add('hidden');
     if (editPinStatusRow) editPinStatusRow.classList.add('hidden');
@@ -742,6 +758,10 @@ export function createModals(ctx) {
       if (editMetricRow && editMetricInput) {
         editMetricRow.classList.remove('hidden');
         editMetricInput.value = meta?.metric || '';
+      }
+      if (editUrlRow && editUrlInput) {
+        editUrlRow.classList.remove('hidden');
+        editUrlInput.value = safeExternalUrl(meta?.url) || '';
       }
       editStatusRow.classList.remove('hidden');
       buildStatusPills(editStatusWrap, CARD_STATUSES, editingStatus, (st) => {
@@ -835,6 +855,21 @@ export function createModals(ctx) {
       if (editMetricInput) {
         patch.metric = editMetricInput.value.trim();
       }
+      if (editUrlInput) {
+        const rawUrl = editUrlInput.value.trim();
+        if (rawUrl) {
+          const validatedUrl = safeExternalUrl(rawUrl);
+          if (!validatedUrl) {
+            editErrorEl.textContent = 'Link URL must be a valid http:// or https:// URL.';
+            editErrorEl.classList.remove('hidden');
+            editUrlInput.focus();
+            return;
+          }
+          patch.url = validatedUrl;
+        } else {
+          patch.url = '';
+        }
+      }
       elementTitle = title;
     } else if (editingBlockKind === 'pin') {
       const body = editBodyInput.value.trim();
@@ -924,7 +959,7 @@ export function createModals(ctx) {
   editBackdrop.addEventListener('click', (e) => {
     if (e.target === editBackdrop) closeBlockEditor();
   });
-  for (const field of [editTitleInput, editSubtitleInput, editMetricInput].filter(Boolean)) {
+  for (const field of [editTitleInput, editSubtitleInput, editMetricInput, editUrlInput].filter(Boolean)) {
     field.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();

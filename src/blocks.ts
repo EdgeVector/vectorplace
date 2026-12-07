@@ -11,8 +11,10 @@ import {
   MAX_REACTIONS_KEYS,
   MAX_TITLE_LEN,
   sanitizeElementId,
+  sanitizeHttpUrl,
   sanitizePinReplies,
   sanitizeReactions,
+  sanitizeUpdatedMs,
   type CardStatus,
   type ElementKind,
   type LinePrimitive,
@@ -30,6 +32,7 @@ export interface StickyInput {
   title?: string;
   color?: string; // defaults to '#facc15'
   width?: number; // default 220, clamped 150..360
+  updated_ms?: number;
   reactions?: Record<string, number>;
   author_label?: string;
   element_id?: string;
@@ -46,6 +49,8 @@ export interface CardInput {
   height?: number; // default 116 when metric is present, else 96, clamped 76..220
   node_id?: string;
   metric?: string;
+  url?: string;
+  updated_ms?: number;
   reactions?: Record<string, number>;
   author_label?: string;
   element_id?: string;
@@ -58,6 +63,7 @@ export interface FrameInput {
   height: number; // clamped 180..MAX_FRAME_SPAN
   title: string;
   color?: string; // defaults to '#38bdf8'
+  updated_ms?: number;
   reactions?: Record<string, number>;
   author_label?: string;
   element_id?: string;
@@ -74,6 +80,7 @@ export interface PinInput {
   rel_y?: number;
   resolved?: boolean;
   replies?: PinReply[];
+  updated_ms?: number;
   author_label?: string;
   element_id?: string;
 }
@@ -93,6 +100,7 @@ export interface ArrowInput {
   sw?: number;
   arrow?: boolean;
   title?: string;
+  updated_ms?: number;
   author_label?: string;
   element_id?: string;
 }
@@ -101,11 +109,48 @@ const HEX3_RE = /^#([0-9a-fA-F]{3})$/;
 const HEX6_RE = /^#([0-9a-fA-F]{6})$/;
 const HEX8_RE = /^#([0-9a-fA-F]{6})[0-9a-fA-F]{2}$/;
 
-const STATUS_STYLE: Record<CardStatus, { color: string; label: string }> = {
-  healthy: { color: '#4ade80', label: 'HEALTHY' },
-  warn: { color: '#facc15', label: 'WARN' },
-  degraded: { color: '#fb7185', label: 'DEGRADED' },
-  neutral: { color: '#94a3b8', label: 'NEUTRAL' },
+export interface StatusStyleSpec {
+  color: string;
+  text: string;
+  bg: string;
+  border: string;
+  symbol: string;
+  label: string;
+}
+
+export const STATUS_STYLE: Record<CardStatus, StatusStyleSpec> = {
+  healthy: {
+    color: '#22c55e',
+    text: '#4ade80',
+    bg: '#181c20',
+    border: '#22c55e5c',
+    symbol: '●',
+    label: 'HEALTHY',
+  },
+  warn: {
+    color: '#f59e0b',
+    text: '#fbbf24',
+    bg: '#221c13',
+    border: '#f59e0bb8',
+    symbol: '▲',
+    label: 'WARN',
+  },
+  degraded: {
+    color: '#f43f5e',
+    text: '#fb7185',
+    bg: '#26141a',
+    border: '#f43f5ee0',
+    symbol: '✕',
+    label: 'DEGRADED',
+  },
+  neutral: {
+    color: '#71717a',
+    text: '#a1a1aa',
+    bg: '#1a1a1f',
+    border: '#2c2c34',
+    symbol: '?',
+    label: 'UNKNOWN',
+  },
 };
 
 function clamp(value: number | undefined, min: number, max: number, fallback: number): number {
@@ -283,6 +328,7 @@ export function buildStickyElement(input: StickyInput): NewElementInput {
   const body =
     typeof input.body === 'string' ? input.body.replace(/\r\n?/g, '\n').trim().slice(0, 1000) : '';
   const reactions = sanitizeReactions(input.reactions);
+  const updatedMs = sanitizeUpdatedMs(input.updated_ms);
 
   const charsPerLine = Math.max(16, Math.floor((w - 32) / 7.1));
   const wrappedLines = body ? wrapText(body, charsPerLine, 8) : [];
@@ -304,6 +350,7 @@ export function buildStickyElement(input: StickyInput): NewElementInput {
     ...(title ? { title } : {}),
     ...(body ? { body } : {}),
     color,
+    ...(updatedMs !== undefined ? { updated_ms: updatedMs } : {}),
     ...(reactions ? { reactions } : {}),
   };
 
@@ -427,6 +474,8 @@ export function buildCardElement(input: CardInput): NewElementInput {
   const status = normalizeStatus(input.status, 'healthy');
   const statusInfo = STATUS_STYLE[status];
   const reactions = sanitizeReactions(input.reactions);
+  const url = sanitizeHttpUrl(input.url);
+  const updatedMs = sanitizeUpdatedMs(input.updated_ms) ?? Date.now();
 
   const title =
     (typeof input.title === 'string' ? input.title.trim().slice(0, MAX_TITLE_LEN) : '') ||
@@ -444,54 +493,52 @@ export function buildCardElement(input: CardInput): NewElementInput {
     color,
     ...(nodeId ? { node_id: nodeId } : {}),
     ...(metric ? { metric } : {}),
+    ...(url ? { url } : {}),
+    updated_ms: updatedMs,
     ...(reactions ? { reactions } : {}),
   };
 
-  // Top-right status pill geometry (Prism editorial alignment).
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+
+  // Top-right Kinetic War Room status pill with shape-coded symbol + uppercase label.
+  const pillText = `${statusInfo.symbol} ${statusInfo.label}`;
   const pillFontSize = 9;
-  const pillW = Math.round(8 + 6 + 6 + statusInfo.label.length * 5.7 + 8);
+  const pillW = Math.round(pillText.length * 5.8 + 14);
   const pillH = 18;
-  const pillX = Math.round((w - 12 - pillW) * 100) / 100;
-  const pillY = 12;
+  const pillX = r2(w - 11 - pillW);
+  const pillY = 11;
+
+  // Flush 4px left semantic spine following the rx:10 left corner curvature cleanly.
+  const spinePath =
+    `M 4 2 L 4 ${r2(h - 2)} ` +
+    `C 1.48 ${r2(h - 3.89)} 0 ${r2(h - 6.85)} 0 ${r2(h - 10)} ` +
+    `L 0 10 C 0 6.85 1.48 3.89 4 2 Z`;
+
+  const containerStrokeWidth = status === 'degraded' ? 1.8 : status === 'warn' ? 1.6 : 1.3;
 
   const primitives: VectorPrimitive[] = [
     meta,
-    // Crisp dark slate editorial card container with subtle colored border.
+    // Kinetic War Room status-tinted surface and border.
     {
       t: 'rect',
       x: 0,
       y: 0,
       w,
       h,
-      rx: 12,
-      stroke: withAlpha(color, '80'),
-      fill: '#0f172a',
-      sw: 1.5,
-      op: 0.98,
+      rx: 10,
+      stroke: statusInfo.border,
+      fill: statusInfo.bg,
+      sw: containerStrokeWidth,
+      op: 1,
     },
-    // Subtle left accent rail inset inside rounded corners.
+    // Flush left semantic spine.
     {
-      t: 'rect',
-      x: 6,
-      y: 12,
-      w: 3.5,
-      h: Math.max(24, h - 24),
-      rx: 2,
+      t: 'path',
+      d: spinePath,
       stroke: 'none',
-      fill: color,
-      sw: 0,
-      op: 0.95,
-    },
-    // Subtle top editorial highlight line.
-    {
-      t: 'line',
-      x1: 16,
-      y1: 1.2,
-      x2: w - 16,
-      y2: 1.2,
-      stroke: color,
-      sw: 1.2,
-      op: 0.45,
+      fill: statusInfo.color,
+      sw: 0.5,
+      op: 1,
     },
     // Status pill backdrop.
     {
@@ -501,29 +548,18 @@ export function buildCardElement(input: CardInput): NewElementInput {
       w: pillW,
       h: pillH,
       rx: 9,
-      stroke: withAlpha(statusInfo.color, '55'),
-      fill: withAlpha(statusInfo.color, '1a'),
+      stroke: withAlpha(statusInfo.color, '66'),
+      fill: withAlpha(statusInfo.color, '1f'),
       sw: 1,
       op: 1,
     },
-    // Live status dot.
-    {
-      t: 'circle',
-      cx: Math.round((pillX + 10) * 100) / 100,
-      cy: pillY + 9,
-      r: 3,
-      stroke: 'none',
-      fill: statusInfo.color,
-      sw: 0,
-      op: 1,
-    },
-    // Status text.
+    // Status pill symbol + label.
     {
       t: 'text',
-      x: Math.round((pillX + 18) * 100) / 100,
+      x: r2(pillX + 7),
       y: pillY + 12.2,
-      text: statusInfo.label,
-      color: statusInfo.color,
+      text: pillText,
+      color: statusInfo.text,
       size: pillFontSize,
       mono: true,
     },
@@ -531,45 +567,45 @@ export function buildCardElement(input: CardInput): NewElementInput {
 
   // Optional subtle node_id badge on top-left when space permits.
   if (nodeId) {
-    const availLeftPx = pillX - 24;
-    const maxNodeChars = Math.floor(availLeftPx / 6.2);
+    const availLeftPx = pillX - 22;
+    const maxNodeChars = Math.floor(availLeftPx / 6.0);
     if (maxNodeChars >= 3) {
       primitives.push({
         t: 'text',
-        x: 18,
-        y: 24.5,
+        x: 14,
+        y: 23.5,
         text: truncateText(nodeId, Math.min(18, maxNodeChars)),
-        color: withAlpha(color, 'cc'),
+        color: '#a1a1aa',
         size: 9.5,
         mono: true,
       });
     }
   }
 
-  // Reserve clean bottom telemetry strip when metric is present.
+  // Reserve clean bottom monospace telemetry strip when metric is present.
   const stripH = metric ? (h < 92 ? 22 : 28) : 0;
   const ruleY = metric ? h - stripH : h;
-  const headerBottom = 32;
+  const headerBottom = 31;
   const bodyBottom = metric ? ruleY - 4 : h - 10;
 
-  // Crisp bold title + monospace subtitle.
-  const maxTitleChars = Math.max(10, Math.floor((w - 32) / 8.5));
+  // Crisp title + monospace subtitle.
+  const maxTitleChars = Math.max(10, Math.floor((w - 26) / 8.5));
   const titleY = subtitle
     ? Math.max(46, Math.min(bodyBottom - 16, Math.round(headerBottom + (bodyBottom - headerBottom) * 0.36)))
     : Math.max(48, Math.min(bodyBottom - 4, Math.round(headerBottom + (bodyBottom - headerBottom) * 0.56)));
 
   primitives.push({
     t: 'text',
-    x: 18,
+    x: 14,
     y: titleY,
     text: truncateText(title, maxTitleChars),
-    color: '#f8fafc',
+    color: '#f4f4f5',
     size: 14.5,
     mono: false,
   });
 
   if (subtitle && titleY + 14 <= bodyBottom) {
-    const subCharsPerLine = Math.max(12, Math.floor((w - 32) / 7.0));
+    const subCharsPerLine = Math.max(12, Math.floor((w - 26) / 7.0));
     const maxSubLines = Math.max(1, Math.min(3, Math.floor((bodyBottom - titleY - 2) / 14)));
     const subLines =
       maxSubLines === 1
@@ -584,10 +620,10 @@ export function buildCardElement(input: CardInput): NewElementInput {
       if (y > bodyBottom) break;
       primitives.push({
         t: 'text',
-        x: 18,
+        x: 14,
         y,
         text: line.slice(0, 140),
-        color: '#94a3b8',
+        color: '#a1a1aa',
         size: 11,
         mono: true,
       });
@@ -595,35 +631,39 @@ export function buildCardElement(input: CardInput): NewElementInput {
   }
 
   if (metric) {
-    const maxMetricChars = Math.max(10, Math.floor((w - 44) / 6.5));
-    const metricMidY = Math.round((ruleY + stripH * 0.52) * 100) / 100;
+    const maxMetricChars = Math.max(10, Math.floor((w - 38) / 6.5));
+    const metricMidY = r2(ruleY + stripH * 0.52);
+    const metricDividerColor =
+      status === 'neutral' ? '#2c2c34' : withAlpha(statusInfo.color, '38');
+    const metricTextColor =
+      status === 'warn' || status === 'degraded' ? statusInfo.text : '#e4e4e7';
     primitives.push(
       {
         t: 'line',
-        x1: 18,
+        x1: 14,
         y1: ruleY,
-        x2: w - 14,
+        x2: w - 12,
         y2: ruleY,
-        stroke: '#334155',
+        stroke: metricDividerColor,
         sw: 1,
-        op: 0.72,
+        op: 0.85,
       },
       {
         t: 'circle',
-        cx: 22,
+        cx: 17,
         cy: metricMidY,
         r: 2.5,
         stroke: 'none',
-        fill: color,
+        fill: statusInfo.color,
         sw: 0,
-        op: 0.9,
+        op: 0.95,
       },
       {
         t: 'text',
-        x: 30,
-        y: Math.round((metricMidY + 3.5) * 100) / 100,
+        x: 25,
+        y: r2(metricMidY + 3.5),
         text: truncateText(metric, maxMetricChars),
-        color: '#cbd5e1',
+        color: metricTextColor,
         size: 10.5,
         mono: true,
       },
@@ -653,12 +693,14 @@ export function buildFrameElement(input: FrameInput): NewElementInput {
     (typeof input.title === 'string' ? input.title.trim().slice(0, MAX_TITLE_LEN) : '') || 'Frame';
 
   const reactions = sanitizeReactions(input.reactions);
+  const updatedMs = sanitizeUpdatedMs(input.updated_ms);
 
   const meta: MetaPrimitive = {
     t: 'meta',
     block: 'frame',
     title,
     color,
+    ...(updatedMs !== undefined ? { updated_ms: updatedMs } : {}),
     ...(reactions ? { reactions } : {}),
   };
 
@@ -751,6 +793,7 @@ export function buildPinElement(input: PinInput): NewElementInput {
       : undefined;
   const resolved = Boolean(input.resolved);
   const replies = sanitizePinReplies(input.replies);
+  const updatedMs = sanitizeUpdatedMs(input.updated_ms);
 
   const meta: MetaPrimitive = {
     t: 'meta',
@@ -763,6 +806,7 @@ export function buildPinElement(input: PinInput): NewElementInput {
     ...(relY !== undefined ? { rel_y: relY } : {}),
     resolved,
     replies,
+    ...(updatedMs !== undefined ? { updated_ms: updatedMs } : {}),
   };
 
   const badgeFill = resolved ? '#22c55e' : color;
@@ -900,6 +944,8 @@ export function buildArrowElement(input: ArrowInput): NewElementInput {
   const lx2 = Math.round((fx2 - minX) * 100) / 100;
   const ly2 = Math.round((fy2 - minY) * 100) / 100;
 
+  const updatedMs = sanitizeUpdatedMs(input.updated_ms);
+
   const meta: MetaPrimitive = {
     t: 'meta',
     block: 'arrow',
@@ -910,6 +956,7 @@ export function buildArrowElement(input: ArrowInput): NewElementInput {
     ...(label ? { label } : {}),
     color,
     ...(dashed ? { dashed: true } : {}),
+    ...(updatedMs !== undefined ? { updated_ms: updatedMs } : {}),
   };
 
   const linePrim: LinePrimitive = {
@@ -1025,6 +1072,8 @@ export function updateBlockPrimitives(
     color?: string;
     text?: string;
     metric?: string;
+    url?: string;
+    updated_ms?: number;
     reactions?: Record<string, number>;
     add_reaction?: string;
     resolved?: boolean;
@@ -1046,6 +1095,7 @@ export function updateBlockPrimitives(
   bounds_height?: number;
 } {
   const meta = extractBlockMeta(existingPrimitives);
+  const updatedMs = sanitizeUpdatedMs(patch.updated_ms) ?? Date.now();
 
   if (kind === 'sticky') {
     const title = patch.title !== undefined ? patch.title : meta?.title;
@@ -1068,6 +1118,7 @@ export function updateBlockPrimitives(
       title,
       body,
       color,
+      updated_ms: updatedMs,
       reactions,
     });
     return {
@@ -1094,6 +1145,12 @@ export function updateBlockPrimitives(
     const hadMetric = Boolean(meta?.metric);
     const nextMetric = patch.metric !== undefined ? patch.metric : meta?.metric;
     const hasMetric = Boolean(typeof nextMetric === 'string' && nextMetric.trim().length > 0);
+    const nextUrl =
+      patch.url === undefined
+        ? sanitizeHttpUrl(meta?.url)
+        : typeof patch.url === 'string' && patch.url.trim() === ''
+          ? undefined
+          : sanitizeHttpUrl(patch.url);
     const reactions = applyReactionPatch(meta?.reactions, patch);
 
     let nextHeight = height;
@@ -1114,6 +1171,8 @@ export function updateBlockPrimitives(
       color,
       node_id: meta?.node_id,
       metric: nextMetric,
+      url: nextUrl,
+      updated_ms: updatedMs,
       reactions,
     });
     return {
@@ -1144,6 +1203,7 @@ export function updateBlockPrimitives(
       height,
       title,
       color,
+      updated_ms: updatedMs,
       reactions,
     });
     return {
@@ -1210,6 +1270,7 @@ export function updateBlockPrimitives(
       rel_y,
       resolved,
       replies: cappedReplies,
+      updated_ms: updatedMs,
     });
     return {
       primitives: built.primitives,
@@ -1274,6 +1335,7 @@ export function updateBlockPrimitives(
       ...(label ? { label } : {}),
       color,
       ...(dashed ? { dashed: true } : {}),
+      updated_ms: updatedMs,
     };
 
     const lx1 = existingLine ? existingLine.x1 : 16;
@@ -1429,7 +1491,9 @@ export function updateBlockPrimitives(
     return { primitives: cloned };
   }
 
-  const cloned = existingPrimitives.map((p) => ({ ...p }));
+  const cloned = existingPrimitives.map((p) =>
+    p.t === 'meta' ? { ...p, updated_ms: updatedMs } : { ...p },
+  );
   const nextTitle =
     patch.title !== undefined ? patch.title.trim().slice(0, MAX_TITLE_LEN) : undefined;
   return {
