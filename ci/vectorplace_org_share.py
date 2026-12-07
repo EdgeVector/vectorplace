@@ -446,7 +446,9 @@ def require_reference_relay():
         profile = Path(source) / "lastdb_node/environments.json"
         require(profile.is_file(), "compiled_profile_missing")
         environments = json.loads(profile.read_text(encoding="utf-8")).get("environments") or {}
-        prod = (environments.get("prod") or {}).get("exemem_api") or ""
+        prod_profile = environments.get("prod") or {}
+        # LastDB names the key cloud_api; sources before that rename use the older key.
+        prod = prod_profile.get("cloud_api") or prod_profile.get("exemem_api") or ""
         require(not prod or prod.rstrip("/") != relay.rstrip("/"), "relay_matches_prod")
 
 
