@@ -595,7 +595,7 @@
 
     <div class="node-popover-actions">
       <button id="btn-open-canvases" type="button" class="btn btn-secondary btn-sm">Canvases / Switch</button>
-      <button id="btn-open-share" type="button" class="btn btn-primary btn-sm">Share &amp; Grants</button>
+      <button id="btn-open-share" type="button" class="btn btn-primary btn-sm">Invite someone</button>
     </div>
 
     <div class="popover-section-title">
@@ -729,7 +729,7 @@
 
       <div class="modal-tabs">
         <button id="canvas-tab-list" class="modal-tab active" type="button">Canvases &amp; Join</button>
-        <button id="canvas-tab-share" class="modal-tab" type="button">Share &amp; Grants</button>
+        <button id="canvas-tab-share" class="modal-tab" type="button">Invites &amp; Access</button>
       </div>
 
       <div class="modal-body">
@@ -746,14 +746,16 @@
             <div class="modal-field-label">Create New Canvas</div>
             <div class="inline-form-row">
               <input id="canvas-create-name" type="text" maxlength="64" class="modal-input" placeholder="New canvas name (e.g. Q4 Architecture)…" />
-              <button id="canvas-create-btn" type="button" class="btn btn-primary btn-sm">Create</button>
+              <button id="canvas-create-btn" type="button" class="btn btn-primary btn-sm">Create &amp; copy invite</button>
+              <button id="canvas-create-local-btn" type="button" class="btn btn-secondary btn-sm">Create only</button>
             </div>
+            <div class="muted-hint">Invites let someone propose additions and edits to their own items. People manages access; keep VectorPlace running while they join.</div>
           </div>
 
           <div class="modal-section">
             <div class="modal-field-label">Join Shared Canvas</div>
             <div class="modal-stack-sm">
-              <input id="canvas-join-link" type="text" class="modal-input mono" placeholder="Paste lastdb-read-v1… share link" />
+              <textarea id="canvas-join-link" rows="2" class="modal-input mono" placeholder="Paste a People invitation or an older lastdb-read-v1 link"></textarea>
               <div class="inline-form-row">
                 <input id="canvas-join-name" type="text" maxlength="64" class="modal-input" placeholder="Optional local display name…" />
                 <button id="canvas-join-btn" type="button" class="btn btn-secondary btn-sm">Join Canvas</button>
@@ -764,6 +766,24 @@
 
         <!-- Tab 2: Share Link & Grants -->
         <div id="canvas-panel-share" class="modal-stack hidden">
+          <div class="modal-section">
+            <div class="modal-field-label">Invite to this canvas</div>
+            <div class="inline-form-row">
+              <select id="invitation-role" class="modal-select" aria-label="Invitation access">
+                <option value="submit">Can propose additions and edit own items</option>
+                <option value="read">Can view</option>
+                <option value="write">Can edit any item</option>
+              </select>
+              <button id="invitation-create" type="button" class="btn btn-primary btn-sm">Copy new invite</button>
+            </div>
+            <div class="muted-hint">A single-use invitation through People. Its access and expiry are shown before sharing.</div>
+          </div>
+          <div class="modal-section" aria-live="polite" aria-atomic="false">
+            <div class="modal-field-label">Invitations</div>
+            <div id="invitation-operations" class="modal-stack-sm"></div>
+          </div>
+          <details id="legacy-sharing-details">
+            <summary>Advanced access and older links</summary>
           <div class="modal-section">
             <div class="popover-section-title">
               <span>Share Current Canvas</span>
@@ -797,6 +817,7 @@
               </div>
             </div>
           </div>
+          </details>
         </div>
       </div>
     </div>

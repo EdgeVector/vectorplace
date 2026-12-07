@@ -417,6 +417,12 @@ export class VectorPlaceStore {
     };
   }
 
+  getRuntimePaths(): { home: string; appData: string } {
+    const home = process.env.LASTDB_HOME;
+    if (!home) throw new Error('People invitations need a LastDB launcher that supplies the selected home.');
+    return { home, appData: this.appDataDir };
+  }
+
   private defaultLabelForRole(): string {
     switch (this.role) {
       case 'owner':
@@ -1898,7 +1904,7 @@ export class VectorPlaceStore {
     };
   }
 
-  async createCanvas(name: string): Promise<{
+  async createCanvas(name: string, requestId = randomUUID()): Promise<{
     database: DatabasesListItem;
     info: NodeInfo;
     elements: CanvasElement[];
@@ -1910,7 +1916,7 @@ export class VectorPlaceStore {
     }
     const reply = await this.db.databases(
       { action: 'create', name: cleanName },
-      { idempotencyKey: randomUUID() },
+      { idempotencyKey: requestId },
     );
     const createdId = String(reply.database.id ?? reply.database.databaseId ?? cleanName);
     const switched = await this.selectCanvas(createdId);

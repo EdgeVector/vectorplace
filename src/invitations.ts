@@ -1,0 +1,182 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { peopleClient } from '@lastdb/people-client';
+import type { VectorPlaceStore } from './store.ts';
+
+type Role = 'read' | 'submit' | 'write';
+type PeopleStatus = Awaited<ReturnType<ReturnType<typeof peopleClient>['getInviteStatus']>>;
+type Intent = {
+  requestId: string;
+  direction: 'create' | 'join';
+  createdAt: number;
+  name?: string;
+  databaseId?: string;
+  role?: Role;
+};
+
+export type InvitationView = Omit<Partial<PeopleStatus>, 'status'> & {
+  operationId: string;
+  direction: 'create' | 'join';
+  canvasName?: string;
+  status: string;
+  error?: string;
+};
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+/** VectorPlace remembers operation handles; People owns every invitation and grant. */
+export class VectorPlaceInvitations {
+  private readonly client;
+  private readonly directory: string;
+  private readonly running = new Map<string, Promise<unknown>>();
+  private readonly failures = new Map<string, string>();
+  private worker?: { stop(): void; readonly error?: Error };
+  private workerError?: string;
+
+  constructor(private readonly store: VectorPlaceStore) {
+    const paths = store.getRuntimePaths();
+    const nodeScope = createHash('sha256').update(paths.home).digest('hex').slice(0, 24);
+    this.directory = join(paths.appData, 'invitation-handles', nodeScope);
+    mkdirSync(this.directory, { recursive: true, mode: 0o700 });
+    this.client = peopleClient({ dataDir: paths.home });
+  }
+
+  start(): void {
+    try {
+      this.worker = this.client.startInviteWorker({ intervalMs: 2000 });
+    } catch {
+      this.workerError = 'People could not start. Upgrade People to use invitations.';
+    }
+    // A create contains no secret: its saved request can resume after a server restart.
+    for (const intent of this.intents()) {
+      if (intent.direction === 'create') this.resumeCreate(intent);
+    }
+  }
+
+  stop(): void { this.worker?.stop(); }
+
+  private path(id: string): string {
+    if (!UUID.test(id)) throw new Error('An invitation request needs a UUID.');
+    return join(this.directory, `${id}.json`);
+  }
+
+  private read(id: string): Intent {
+    const value = JSON.parse(readFileSync(this.path(id), 'utf8')) as Intent;
+    if (value.requestId !== id || !['create', 'join'].includes(value.direction)) {
+      throw new Error('The saved invitation handle is invalid.');
+    }
+    return value;
+  }
+
+  private save(intent: Intent): void {
+    const path = this.path(intent.requestId);
+    const temporary = `${path}.${randomUUID()}.tmp`;
+    writeFileSync(temporary, JSON.stringify(intent), { mode: 0o600, flag: 'wx' });
+    renameSync(temporary, path);
+  }
+
+  private intents(): Intent[] {
+    return readdirSync(this.directory)
+      .filter((name) => name.endsWith('.json') && UUID.test(name.slice(0, -5)))
+      .map((name) => this.read(name.slice(0, -5)))
+      .sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  private remember(intent: Intent): Intent {
+    let existing: Intent;
+    try { existing = this.read(intent.requestId); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      this.save(intent);
+      return intent;
+    }
+    if (existing.direction !== intent.direction || existing.name !== intent.name ||
+        (intent.direction === 'create' && existing.role !== intent.role) ||
+        (intent.databaseId && existing.databaseId !== intent.databaseId)) {
+      throw new Error('That request already belongs to another invitation.');
+    }
+    return existing;
+  }
+
+  private resumeCreate(intent: Intent): void {
+    if (this.running.has(intent.requestId)) return;
+    this.failures.delete(intent.requestId);
+    const operation = (async () => {
+      // People uses the caller's UUID as its durable operation ID.
+      try { await this.client.getInviteStatus(intent.requestId); return; }
+      catch { /* No People operation yet; resume the same create below. */ }
+      if (!intent.databaseId) {
+        const canvas = await this.store.createCanvas(intent.name ?? '', intent.requestId);
+        intent.databaseId = String(canvas.database.id ?? canvas.info.database_id);
+        this.save(intent);
+      }
+      await this.client.createInvite(intent.databaseId, {
+        requestId: intent.requestId, role: intent.role ?? 'submit', appId: 'vectorplace',
+      });
+    })().catch(() => {
+      this.failures.set(intent.requestId, 'Invitation preparation needs attention in People. Retry to resume this request.');
+    }).finally(() => { this.running.delete(intent.requestId); });
+    this.running.set(intent.requestId, operation);
+  }
+
+  create(input: { requestId: string; name?: string; databaseId?: string; role?: Role }): InvitationView {
+    if (!input.name?.trim() && !input.databaseId?.trim()) throw new Error('Choose a canvas or enter a name.');
+    const role = input.role ?? 'submit';
+    if (!['read', 'submit', 'write'].includes(role)) throw new Error('Choose view, propose, or edit access.');
+    const intent = this.remember({
+      requestId: input.requestId, direction: 'create', createdAt: Date.now(), role,
+      ...(input.name?.trim() ? { name: input.name.trim() } : {}),
+      ...(input.databaseId ? { databaseId: input.databaseId } : {}),
+    });
+    this.resumeCreate(intent);
+    return this.pending(intent);
+  }
+
+  async join(input: { requestId: string; invitation: string; name?: string }): Promise<InvitationView> {
+    const intent = this.remember({
+      requestId: input.requestId, direction: 'join', createdAt: Date.now(),
+      ...(input.name?.trim() ? { name: input.name.trim() } : {}),
+    });
+    const receipt = await this.client.joinInvite(input.invitation, {
+      requestId: intent.requestId, name: intent.name, appId: 'vectorplace',
+    });
+    return { ...receipt, direction: 'join', canvasName: intent.name };
+  }
+
+  private pending(intent: Intent): InvitationView {
+    return {
+      operationId: intent.requestId, direction: intent.direction,
+      canvasName: intent.name, databaseId: intent.databaseId,
+      role: intent.role,
+      status: this.failures.has(intent.requestId) ? 'failed' : 'preparing',
+      ...(this.failures.has(intent.requestId) ? { error: this.failures.get(intent.requestId) } : {}),
+    };
+  }
+
+  async status(id: string): Promise<InvitationView> {
+    const intent = this.read(id);
+    if (this.running.has(id)) return this.pending(intent);
+    try {
+      const receipt = await this.client.getInviteStatus(id);
+      return { ...receipt, direction: intent.direction, canvasName: intent.name };
+    } catch {
+      return {
+        ...this.pending(intent), status: 'failed',
+        error: this.failures.get(id) ?? 'People could not read this invitation. Reopen People or retry with the same invitation.',
+      };
+    }
+  }
+
+  async cancel(id: string): Promise<InvitationView> {
+    const intent = this.read(id);
+    const receipt = await this.client.cancelInvite(id);
+    return { ...receipt, direction: intent.direction, canvasName: intent.name };
+  }
+
+  async list(): Promise<{ operations: InvitationView[]; workerError?: string }> {
+    const operations = await Promise.all(this.intents().slice(0, 12).map((intent) => this.status(intent.requestId)));
+    const workerError = this.worker?.error?.message ?? this.workerError;
+    return { operations, ...(workerError ? { workerError } : {}) };
+  }
+}

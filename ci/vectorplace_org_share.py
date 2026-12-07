@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -22,6 +23,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
+import uuid
 
 from node import OwnedNode, Programs
 from share_node import (
@@ -41,7 +45,7 @@ from support import OperationError, decode_json, failure, require, running, summ
 ROOT = Path(__file__).resolve().parents[1]
 APP = "vectorplace"
 RECEIPT = "lastdb-app-install.json"
-MIN_PEOPLE = (1, 0, 17)
+MIN_PEOPLE = (1, 1, 0)
 SYNC_SECONDS = 150
 
 
@@ -181,7 +185,7 @@ def install_people(node, source):
             detail=f"people_app.ROOT={people_app.ROOT} PEOPLE_SOURCE={source}")
     people_app.prepare_launcher(node)
     version = people_version(source)
-    report(f"Installed People {version} from release source (required >=1.0.17).")
+    report(f"Installed People {version} from release source (required >=1.1.0).")
     return version
 
 
@@ -197,7 +201,117 @@ def launcher_env(node):
     env = dict(node.programs.environment)
     env["LASTDB_APPS_ROOT"] = str(apps_dir(node))
     env["LASTDB_HOME"] = str(node.home)
+    env["PATH"] = os.pathsep.join((str(node.programs.directory), str(apps_dir(node) / "bin"), env.get("PATH", "")))
     return env
+
+
+@contextmanager
+def canvas_server(node, root, name):
+    """Run the real managed VectorPlace server, including its People worker."""
+    log = root / f"{name}-vectorplace.log"
+    with log.open("wb") as output:
+        process = subprocess.Popen(
+            [str(apps_dir(node) / "bin" / APP), "serve", "--port", "0", "--no-open"],
+            env=launcher_env(node), stdin=subprocess.DEVNULL, stdout=output, stderr=output,
+        )
+        try:
+            deadline = time.monotonic() + 45
+            address = None
+            while time.monotonic() < deadline and process.poll() is None:
+                match = re.search(r"VectorPlace listening at (http://127\.0\.0\.1:[0-9]+)",
+                                  log.read_text(encoding="utf-8", errors="replace")[:65536])
+                if match:
+                    address = match.group(1)
+                    break
+                time.sleep(0.5)
+            require(address is not None, "invitation_server_start",
+                    detail=f"The managed VectorPlace server did not become ready (exit={process.poll()}).")
+            yield address
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
+
+
+def canvas_http(address, path, body=None):
+    payload = None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request(address + path, data=payload,
+                                     headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=90) as response:
+            raw = response.read(1024 * 1024)
+    except urllib.error.HTTPError as error:
+        # Error bodies and successful replies can contain invitation secrets.
+        fail("invitation_http", f"HTTP {error.code} on {path.split('?')[0]}")
+    return decode_json(raw)
+
+
+def await_invitation(address, operation, done):
+    deadline = time.monotonic() + SYNC_SECONDS
+    last_status = "unknown"
+    while time.monotonic() < deadline:
+        result = canvas_http(address, f"/api/invitations/status?operation={operation}")
+        last_status = result.get("status")
+        if done(result):
+            return result
+        if last_status in ("failed", "expired", "cancelled", "declined"):
+            fail("invitation_terminal", f"Invitation stopped with status {last_status}")
+        time.sleep(2)
+    fail("invitation_deadline", f"Invitation remained {last_status}")
+
+
+def invitation_flow(publisher, invitee, root):
+    """Exercise create/join/reload through VectorPlace's actual People-backed API."""
+    metadata = publisher.call("/api/version")
+    require("mailbox" in metadata.get("extensions", []), "mailbox_release_required",
+            detail="This operation needs a signed LastDB release with the generic mailbox extension.")
+    install_people(invitee, people_root())
+    install_vectorplace(invitee)
+    no_cloud_account(invitee)
+    request_id = str(uuid.uuid4())
+    with canvas_server(publisher, root, "invite-owner-create") as owner_url:
+        started = canvas_http(owner_url, "/api/invitations/create", {
+            "requestId": request_id, "name": "People invitation canvas", "role": "submit",
+        })
+        require(started.get("operationId") == request_id, "invitation_create_handle")
+        prepared = await_invitation(owner_url, request_id, lambda value: isinstance(value.get("invitation"), str))
+        database = hex32_id(prepared.get("databaseId"), "invitation_database")
+        invitation = prepared["invitation"]
+        require(prepared.get("role") == "submit", "invitation_default_role")
+        vectorplace(publisher, "sticky", "--title", "People invitation proof", "--text",
+                    "Canvas content delivered through a People invitation", "--db", database, "--json")
+    # A server restart must retain the same invitation, not create another grant or token.
+    with canvas_server(publisher, root, "invite-owner-resume") as owner_url:
+        resumed = canvas_http(owner_url, "/api/invitations/status?operation=" + request_id)
+        require(resumed.get("invitation") == invitation, "invitation_create_resume")
+        with canvas_server(invitee, root, "invite-recipient") as joiner_url:
+            join_id = str(uuid.uuid4())
+            receipt = canvas_http(joiner_url, "/api/invitations/join", {
+                "requestId": join_id, "invitation": invitation, "name": "Invited canvas",
+            })
+            require(receipt.get("operationId") == join_id, "invitation_join_handle")
+            received = await_invitation(joiner_url, join_id, lambda value: value.get("status") == "ready")
+            require(received.get("databaseId") == database, "invitation_join_database")
+            selected = canvas_http(joiner_url, "/api/canvases/select", {"database": database})
+            require((selected.get("info") or {}).get("connection_state") == "ready", "invitation_canvas_ready")
+            until("invitation_canvas_data",
+                  lambda: any(item.get("element_title") == "People invitation proof"
+                              for item in canvas_http(joiner_url, "/api/elements").get("elements", [])),
+                  bool)
+        with canvas_server(invitee, root, "invite-recipient-resume") as joiner_url:
+            resumed = canvas_http(joiner_url, "/api/invitations/status?operation=" + join_id)
+            require(resumed.get("status") == "ready" and resumed.get("databaseId") == database,
+                    "invitation_join_resume")
+    summary("### People invitations in VectorPlace\n\n"
+            "- Managed publisher worker: **pass**\n"
+            "- Create and copy invitation without contact exchange: **pass**\n"
+            "- Unpaid recipient joins through People: **pass**\n"
+            "- Exact canvas opens with verified initial data: **pass**\n"
+            "- Publisher and recipient server restart retain their operations: **pass**\n")
 
 
 def people(node, *arguments, stdin=None):
@@ -575,7 +689,10 @@ def main():
             connect(programs, publisher)
             with running(writer), running(reader):
                 share(programs, root, publisher, writer, reader)
-    report("All three generated daemons stopped cleanly and temporary homes were removed.")
+                invitee = local_node(programs, root, "invitee")
+                with running(invitee):
+                    invitation_flow(publisher, invitee, root)
+    report("All generated daemons and managed app servers stopped cleanly and temporary homes were removed.")
 
 
 if __name__ == "__main__":

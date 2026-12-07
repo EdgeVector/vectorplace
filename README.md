@@ -25,6 +25,24 @@ vectorplace
 
 Running `vectorplace` with no arguments starts a local server (auto-picking an open port starting at `3100`) and opens your browser. Pass `--no-open` or `--port <n>` as needed.
 
+## Invite someone
+
+Open **Canvases & Join**, name your canvas, and choose **Create & copy invite**.
+Send the People invitation to the person joining. They paste it into their own
+VectorPlace window and press **Join**. Existing canvases have **Invite someone**.
+The default access allows proposals and edits to the recipient's own items;
+the access selector also offers viewing or editing any item.
+
+People handles the invitation and signed grants. Keep the publisher's VectorPlace
+server running while someone joins; its People worker continues when the browser
+reloads or closes. Both sides retain their operation handles, so reopening the
+sharing panel resumes progress. The recipient sees waiting, downloading and ready
+separately. **Copy again** copies the same prepared invitation.
+
+People 1.1.0 or newer is an installed app dependency. **Create only** still makes
+a local canvas. Older read links and manual grants remain under **Advanced access
+and older links** for existing installations.
+
 ## Live Local Status Example
 
 Use the included read-only collector to project your local `lastdb status`, `lastdb app status`, and optional GitHub `main` CI status onto live Service Cards:

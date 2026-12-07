@@ -1,4 +1,5 @@
 // Modals for VectorPlace v0.2: Mermaid Import, Canvas Switcher & Share, and Structured Block / Pin Editor.
+import { createInvitationPanel } from './invitations.js';
 
 const MERMAID_TEMPLATES = [
   {
@@ -282,6 +283,7 @@ export function createModals(ctx) {
   const canvasListEl = document.getElementById('canvas-list');
   const canvasCreateInput = document.getElementById('canvas-create-name');
   const canvasCreateBtn = document.getElementById('canvas-create-btn');
+  const canvasCreateLocalBtn = document.getElementById('canvas-create-local-btn');
   const canvasJoinLinkInput = document.getElementById('canvas-join-link');
   const canvasJoinNameInput = document.getElementById('canvas-join-name');
   const canvasJoinBtn = document.getElementById('canvas-join-btn');
@@ -314,6 +316,21 @@ export function createModals(ctx) {
     canvasErrorEl.textContent = msg;
     canvasErrorEl.classList.remove('hidden');
   }
+
+  const invitations = createInvitationPanel({
+    getInfo: ctx.getInfo, toast: ctx.toast, copyText,
+    showError: showCanvasError, onCanvasSwitched: ctx.onCanvasSwitched,
+    showSharing: () => setCanvasTab('share'),
+    showJoin: () => openCanvasModal('list'),
+  });
+
+  document.getElementById('legacy-sharing-details').addEventListener('toggle', async (event) => {
+    if (!event.currentTarget.open) return;
+    try {
+      const response = await fetch('/api/canvases/share');
+      if (response.ok) renderSharePanel(await response.json());
+    } catch (error) { showCanvasError(error.message); }
+  });
 
   function renderCanvasesList(data) {
     canvasListEl.replaceChildren();
@@ -529,10 +546,8 @@ export function createModals(ctx) {
     shareLinkBox.appendChild(shareLoading);
 
     try {
-      const [canvasesRes, shareRes] = await Promise.all([
-        fetch('/api/canvases').then(async (r) => ({ ok: r.ok, data: await r.json() })),
-        fetch('/api/canvases/share').then(async (r) => ({ ok: r.ok, data: await r.json() })),
-      ]);
+      void invitations.refresh();
+      const canvasesRes = await fetch('/api/canvases').then(async (r) => ({ ok: r.ok, data: await r.json() }));
 
       if (canvasesRes.ok) {
         renderCanvasesList(canvasesRes.data);
@@ -540,10 +555,9 @@ export function createModals(ctx) {
         showCanvasError(canvasesRes.data?.error?.message || 'Could not load canvases.');
       }
 
-      if (shareRes.ok) {
-        renderSharePanel(shareRes.data);
-      } else {
-        renderSharePanel({ share_error: shareRes.data?.error?.message || 'Sharing info unavailable.' });
+      if (document.getElementById('legacy-sharing-details').open) {
+        const shareRes = await fetch('/api/canvases/share');
+        if (shareRes.ok) renderSharePanel(await shareRes.json());
       }
     } catch (err) {
       showCanvasError(err instanceof Error ? err.message : String(err));
@@ -561,7 +575,7 @@ export function createModals(ctx) {
     canvasBackdrop.classList.add('hidden');
   }
 
-  canvasCreateBtn.addEventListener('click', async () => {
+  async function createCanvas(invite) {
     const name = canvasCreateInput.value.trim();
     if (!name) {
       showCanvasError('Enter a name for the new canvas.');
@@ -570,7 +584,13 @@ export function createModals(ctx) {
     }
     showCanvasError('');
     canvasCreateBtn.disabled = true;
+    canvasCreateLocalBtn.disabled = true;
     try {
+      if (invite) {
+        await invitations.createCanvas(name);
+        canvasCreateInput.value = '';
+        return;
+      }
       const res = await fetch('/api/canvases/create', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -588,8 +608,11 @@ export function createModals(ctx) {
       showCanvasError(err instanceof Error ? err.message : String(err));
     } finally {
       canvasCreateBtn.disabled = false;
+      canvasCreateLocalBtn.disabled = false;
     }
-  });
+  }
+  canvasCreateBtn.addEventListener('click', () => void createCanvas(true));
+  canvasCreateLocalBtn.addEventListener('click', () => void createCanvas(false));
 
   canvasCreateInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') canvasCreateBtn.click();
@@ -600,13 +623,19 @@ export function createModals(ctx) {
     const link = canvasJoinLinkInput.value.trim();
     const name = canvasJoinNameInput.value.trim();
     if (!link) {
-      showCanvasError('Paste a lastdb-read-v1 share token first.');
+      showCanvasError('Paste a People invitation or an older read link first.');
       canvasJoinLinkInput.focus();
       return;
     }
     showCanvasError('');
     canvasJoinBtn.disabled = true;
     try {
+      if (!link.startsWith('lastdb-read-v1')) {
+        await invitations.join(link, name);
+        canvasJoinLinkInput.value = '';
+        canvasJoinNameInput.value = '';
+        return;
+      }
       const res = await fetch('/api/canvases/accept', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

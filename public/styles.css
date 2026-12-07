@@ -3632,3 +3632,17 @@ body.present-mode #btn-palette {
     display: none;
   }
 }
+.invitation-operation {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+}
+
+.invitation-operation p { margin: 0; }
+.invitation-operation textarea { align-self: stretch; width: 100%; resize: vertical; }
+#legacy-sharing-details summary { cursor: pointer; color: var(--text-muted); margin-bottom: 12px; }

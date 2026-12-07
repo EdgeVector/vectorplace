@@ -1,9 +1,10 @@
 {
   "name": "vectorplace",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "dependencies": {
-    "@lastdb/app-sdk": "0.27.0"
+    "@lastdb/app-sdk": "0.27.0",
+    "@lastdb/people-client": "git+https://github.com/EdgeVector/people.git#5e7f18b710dfff84a65381d6098c6accf391f8f6"
   }
 }

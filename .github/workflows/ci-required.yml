@@ -170,12 +170,12 @@ jobs:
           cp -f target/release/reference_relay "$LASTDB_BIN/reference_relay"
           chmod 755 "$LASTDB_BIN/reference_relay"
           test -x "$LASTDB_BIN/reference_relay"
-      - name: Check out People 1.0.19 (macOS Seatbelt app_bind + loopback reference_relay helpers)
+      - name: Check out People with durable invitation operations
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: EdgeVector/people
-          # People 1.0.19 on main (5ccecbd7c). Must stay >=1.0.19 for macOS Seatbelt app_bind + reference_relay ci/lib helpers.
-          ref: 5ccecbd7cab89e038cb1970ea3cb950566ef417f
+          # People invitation candidate; update to its accepted source before merge.
+          ref: 5e7f18b710dfff84a65381d6098c6accf391f8f6
           path: people-source
           persist-credentials: false
       - name: Verify People release version
@@ -185,13 +185,13 @@ jobs:
           python3 - <<'PY' "$version"
           import sys
           parts = tuple(int(p) for p in sys.argv[1].split(".")[:3])
-          if parts < (1, 0, 19):
-              raise SystemExit(f"People {sys.argv[1]} is below required 1.0.19")
+          if parts < (1, 1, 0):
+              raise SystemExit(f"People {sys.argv[1]} is below required 1.1.0")
           print(f"People release {sys.argv[1]} OK")
           PY
           test -x people-source/src/people
           printf 'PEOPLE_SOURCE=%s/people-source\n' "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
-          printf 'People release: `%s` @ `5ccecbd7cab89e038cb1970ea3cb950566ef417f`\n' "$version" >> "$GITHUB_STEP_SUMMARY"
+          printf 'People release: `%s` @ `%s`\n' "$version" "$(git -C people-source rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
       - name: Run VectorPlace Org sharing on loopback reference_relay
         env:
           PYTHONPATH: ${{ github.workspace }}/people-source/ci:${{ github.workspace }}/people-source/ci/lib
