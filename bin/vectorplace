@@ -1,4 +1,100 @@
 #!/bin/sh
 set -eu
-cd "$(dirname "$0")/.."
-exec bun ./app.ts "$@"
+
+resolve_script_dir() {
+  script_path=$1
+  while [ -L "$script_path" ]; do
+    link_target=$(readlink "$script_path" 2>/dev/null || true)
+    [ -n "$link_target" ] || break
+    case "$link_target" in
+      /*) script_path=$link_target ;;
+      *) script_path=$(dirname -- "$script_path")/$link_target ;;
+    esac
+  done
+  CDPATH= cd -- "$(dirname -- "$script_path")" && pwd
+}
+
+find_bun() {
+  if [ -n "${BUN_BIN:-}" ] && [ -x "$BUN_BIN" ] && [ ! -d "$BUN_BIN" ]; then
+    printf '%s\n' "$BUN_BIN"
+    return 0
+  fi
+
+  path_bun=$(command -v bun 2>/dev/null || true)
+  if [ -n "$path_bun" ] && [ -x "$path_bun" ] && [ ! -d "$path_bun" ]; then
+    printf '%s\n' "$path_bun"
+    return 0
+  fi
+
+  for cand in \
+    "${BUN_INSTALL:+${BUN_INSTALL}/bin/bun}" \
+    "${HOME:+${HOME}/.bun/bin/bun}" \
+    "/opt/homebrew/bin/bun" \
+    "/usr/local/bin/bun"
+  do
+    if [ -n "$cand" ] && [ -x "$cand" ] && [ ! -d "$cand" ]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+
+  return 1
+}
+
+read_manifest_field() {
+  manifest=$1
+  field=$2
+  if command -v python3 >/dev/null 2>&1; then
+    val=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get(sys.argv[2], ""))' "$manifest" "$field" 2>/dev/null || true)
+    if [ -n "$val" ]; then
+      printf '%s\n' "$val"
+      return 0
+    fi
+  fi
+  sed -n "s/^[[:space:]]*\"$field\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$manifest" | head -n 1
+}
+
+dir=$(resolve_script_dir "$0")
+app_root=$(CDPATH= cd -- "$dir/.." && pwd)
+manifest="$app_root/lastdb-app.json"
+
+if bun_bin=$(find_bun); then
+  exec "$bun_bin" "$app_root/app.ts" "$@"
+fi
+
+case "${1:-}" in
+  --version|-V)
+    app_id=$(read_manifest_field "$manifest" app_id)
+    version=$(read_manifest_field "$manifest" version)
+    printf '%s %s\n' "${app_id:-vectorplace}" "${version:-unknown}"
+    exit 0
+    ;;
+  --help|-h)
+    version=$(read_manifest_field "$manifest" version)
+    cat <<EOF
+VectorPlace ${version:-unknown} — massively multiplayer vector canvas over LastDB
+
+Commands:
+  vectorplace [--port 3100] [--no-open]   (launches UI and opens browser)
+  vectorplace --version
+  vectorplace serve [--port 3100] [--host 127.0.0.1] [--db <id>] [--label "Name"] [--open] [--no-open]
+  vectorplace status [--db <id>] [--json]
+  vectorplace list [--db <id>] [--json]
+  vectorplace canvases [--json]
+  vectorplace place --stamp <id> [--x 0] [--y 0] [--title "..."] [--color "#38bdf8"] [--label "..."] [--db <id>] [--json]
+  vectorplace sticky --text "..." [--title "..."] [--x 0] [--y 0] [--color "#facc15"] [--label "..."] [--db <id>] [--json]
+  vectorplace card --title "..." [--subtitle "..."] [--metric "..."] [--url "https://..."] [--status healthy|warn|degraded|neutral] [--x 0] [--y 0] [--color "#38bdf8"] [--label "..."] [--db <id>] [--json]
+  vectorplace frame --title "..." [--x 0] [--y 0] [--w 760] [--h 440] [--color "#38bdf8"] [--label "..."] [--db <id>] [--json]
+  vectorplace pin --text "..." [--title "..."] [--target <element_id>] [--x 0] [--y 0] [--color "#8b5cf6"] [--label "..."] [--db <id>] [--json]
+  vectorplace update --tile <t:c:r> --range <range> [--x <n>] [--y <n>] [--w <n>] [--h <n>] [--title "..."] [--subtitle "..."] [--body "..."] [--metric "..."] [--url "https://..."] [--status healthy|warn|degraded|neutral] [--color "#..."] [--reply "..."] [--resolve | --reopen] [--label "..."] [--db <id>] [--json]
+  vectorplace import-mermaid [<file> | --stdin | --source "..."] [--x 0] [--y 0] [--frame "Title"] [--label "..."] [--db <id>] [--json]
+  vectorplace delete --tile <t:c:r> --range <range> [--db <id>] [--json]
+  vectorplace roundtrip <text>
+EOF
+    exit 0
+    ;;
+  *)
+    printf '%s\n' 'vectorplace: bun runtime not found (checked PATH, ~/.bun/bin, /opt/homebrew/bin, /usr/local/bin); install bun to run vectorplace' >&2
+    exit 1
+    ;;
+esac
