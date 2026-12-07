@@ -107,8 +107,8 @@ export class VectorPlaceInvitations {
       try { await this.client.getInviteStatus(intent.requestId); return; }
       catch { /* No People operation yet; resume the same create below. */ }
       if (!intent.databaseId) {
-        const canvas = await this.store.createCanvas(intent.name ?? '', intent.requestId);
-        intent.databaseId = String(canvas.database.id ?? canvas.info.database_id);
+        const canvas = await this.store.createInvitationCanvas(intent.name ?? '', intent.requestId);
+        intent.databaseId = String(canvas.id ?? canvas.databaseId);
         this.save(intent);
       }
       await this.client.createInvite(intent.databaseId, {

@@ -69,7 +69,7 @@ export function createInvitationPanel(ctx) {
         autoOpenTarget = undefined;
         try { localStorage.removeItem('vectorplace.active-invitation-join'); } catch { /* Private browsing. */ }
       }
-      ctx.onCanvasSwitched(data, `Joined "${data.info?.database_name || 'shared canvas'}"`);
+      ctx.onCanvasSwitched(data, `Opened "${data.info?.database_name || 'shared canvas'}"`);
     } catch (error) { ctx.showError(error.message); }
     finally { opening.delete(operation.operationId); rendered = ''; void refresh(); }
   }
@@ -134,12 +134,13 @@ export function createInvitationPanel(ctx) {
           row.appendChild(cancel);
         }
       }
-      if (operation.direction === 'join' && operation.databaseId && operation.status === 'ready') {
+      if (operation.databaseId && (operation.status === 'ready' ||
+          (operation.direction === 'create' && ['open', 'complete'].includes(operation.status)))) {
         const open = document.createElement('button'); open.type = 'button'; open.className = 'btn btn-primary btn-sm';
         open.textContent = opening.has(operation.operationId) ? 'Downloading…' : 'Open canvas';
         open.disabled = opening.has(operation.operationId);
         open.addEventListener('click', () => void openCanvas(operation)); row.appendChild(open);
-        if (operation.operationId === autoOpenTarget && !opened.has(operation.operationId) &&
+        if (operation.direction === 'join' && operation.operationId === autoOpenTarget && !opened.has(operation.operationId) &&
             !autoOpenAttempted.has(operation.operationId)) void openCanvas(operation);
       }
       if (operation.direction === 'create' && operation.status === 'failed' && !operation.inviteId) {

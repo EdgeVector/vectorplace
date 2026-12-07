@@ -73,7 +73,7 @@ def people_root():
 def people_version(source):
     version = json.loads((source / "lastdb-app.json").read_text(encoding="utf-8"))["version"]
     require(version_tuple(version) >= MIN_PEOPLE, "people_version_too_old",
-            detail=f"People {version} is below required 1.0.17")
+            detail=f"People {version} is below required 1.1.0")
     return version
 
 
@@ -274,6 +274,7 @@ def invitation_flow(publisher, invitee, root):
     no_cloud_account(invitee)
     request_id = str(uuid.uuid4())
     with canvas_server(publisher, root, "invite-owner-create") as owner_url:
+        active_before = canvas_http(owner_url, "/api/info")["info"]["database_id"]
         started = canvas_http(owner_url, "/api/invitations/create", {
             "requestId": request_id, "name": "People invitation canvas", "role": "submit",
         })
@@ -282,11 +283,13 @@ def invitation_flow(publisher, invitee, root):
         database = hex32_id(prepared.get("databaseId"), "invitation_database")
         invitation = prepared["invitation"]
         require(prepared.get("role") == "submit", "invitation_default_role")
+        require(canvas_http(owner_url, "/api/info")["info"]["database_id"] == active_before,
+                "invitation_create_preserves_active_canvas")
         vectorplace(publisher, "sticky", "--title", "People invitation proof", "--text",
                     "Canvas content delivered through a People invitation", "--db", database, "--json")
     # A server restart must retain the same invitation, not create another grant or token.
     with canvas_server(publisher, root, "invite-owner-resume") as owner_url:
-        resumed = canvas_http(owner_url, "/api/invitations/status?operation=" + request_id)
+        resumed = await_invitation(owner_url, request_id, lambda value: isinstance(value.get("invitation"), str))
         require(resumed.get("invitation") == invitation, "invitation_create_resume")
         with canvas_server(invitee, root, "invite-recipient") as joiner_url:
             join_id = str(uuid.uuid4())
