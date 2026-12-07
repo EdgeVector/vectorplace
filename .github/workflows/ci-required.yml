@@ -8,6 +8,14 @@ name: ci-required
 # on macOS arm64, source-matched reference_relay on 127.0.0.1 (zero AWS traffic,
 # zero repo secrets), People >=1.0.17, VectorPlace from this checkout, and
 # offline-initialized publisher, writer, and reader homes.
+#
+# Which LastDB (Tom, 2026-12-07): LastDB keeps the app contract and proves it on
+# every build. This app proves itself on a released LastDB, here. `org-share`
+# runs twice. The newest stable release (the one Homebrew installs) is the gate:
+# `ci-required` needs it. The newest nightly runs the same steps as a warning: a
+# failure there does not fail the run and does not block a merge. This app does
+# not build LastDB; only reference_relay, a harness the release bundle does not
+# ship, is compiled from the LastDB source at the commit the release names.
 # The final job `ci-required` is the protected status name. Keep it verbatim.
 
 on:
@@ -15,7 +23,7 @@ on:
     branches: [main]
   push:
     branches: [main]
-  # Hourly, like people's minute-41 poll. Cheap: one macOS job on loopback reference_relay.
+  # Hourly, like people's minute-41 poll. Cheap: two macOS jobs (stable and nightly) on loopback reference_relay.
   schedule:
     - cron: '41 * * * *'
   workflow_dispatch:
@@ -51,7 +59,14 @@ jobs:
         run: python3 -m py_compile ci/vectorplace_org_share.py
 
   org-share:
-    name: Org sharing on loopback reference_relay
+    name: Org sharing on LastDB ${{ matrix.lastdb }}
+    strategy:
+      fail-fast: false
+      matrix:
+        lastdb: [stable, nightly]
+    # The stable LastDB is the gate. The nightly is a warning.
+    continue-on-error: ${{ matrix.lastdb == 'nightly' }}
+    # LastDB releases only the Apple silicon build.
     runs-on: macos-15
     timeout-minutes: 45
     permissions:
@@ -73,66 +88,42 @@ jobs:
           python-version: "3.12"
       - name: Install VectorPlace dependencies
         run: bun install --frozen-lockfile
-      - name: Select the newest LastDB aarch64 release
+      - name: Fetch and verify the newest LastDB ${{ matrix.lastdb }}
         id: lastdb
+        uses: EdgeVector/.github/lastdb-node@4f077922ba4692c03e53a440dffd2ed294f39bf8
+        with:
+          channel: ${{ matrix.lastdb }}
+          # The recipe starts its own publisher, writer, and reader nodes.
+          start: "false"
+      - name: Record the selected LastDB
         env:
-          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ steps.lastdb.outputs.channel }}
+          TAG: ${{ steps.lastdb.outputs.tag }}
+          BIN: ${{ steps.lastdb.outputs.bin }}
+          VERSION: ${{ steps.lastdb.outputs.version }}
+          SOURCE: ${{ steps.lastdb.outputs.revision }}
+          WANT_CHANNEL: ${{ matrix.lastdb }}
         run: |
           set -euo pipefail
-          # Current releases ship only aarch64-apple-darwin; only reference_relay is compiled from source.
-          tag="$(gh api 'repos/EdgeVector/lastdb/releases?per_page=30' \
-            --jq '[.[] | select(.draft == false and (.tag_name | test("^nightly-[0-9]{8}-[0-9a-f]{9}$")))
-                  | select(any(.assets[]; .name == "lastdb-aarch64-apple-darwin.tar.gz"))]
-                  | sort_by(.published_at) | last | .tag_name // empty')"
-          if [ -z "$tag" ]; then
-            echo "No published LastDB nightly with lastdb-aarch64-apple-darwin.tar.gz was found" >&2
-            exit 1
-          fi
-          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
-          printf 'Selected LastDB nightly `%s`\n' "$tag" >> "$GITHUB_STEP_SUMMARY"
-      - name: Download and verify LastDB
-        env:
-          GH_TOKEN: ${{ github.token }}
-          LASTDB_RELEASE: ${{ steps.lastdb.outputs.tag }}
-          TARGET: aarch64-apple-darwin
-        run: |
-          set -euo pipefail
-          tag="$LASTDB_RELEASE"
-          [[ "$tag" =~ ^nightly-[0-9]{8}-[0-9a-f]{9}$ ]]
-          release="$RUNNER_TEMP/lastdb-release"
-          mkdir -m 700 "$release"
-          gh release download "$tag" -R EdgeVector/lastdb -D "$release" \
-            -p "lastdb-$TARGET.tar.gz" -p "lastdb-$TARGET.manifest.json" -p SHA256SUMS.txt -p nightly.json
-          cd "$release"
-          grep -E "  (lastdb-$TARGET\.(tar\.gz|manifest\.json)|nightly\.json)\$" SHA256SUMS.txt > selected.sha256
-          test "$(wc -l < selected.sha256 | tr -d ' ')" -eq 3
-          shasum -a 256 --check --strict selected.sha256
-          manifest="lastdb-$TARGET.manifest.json"
-          bundle="$(shasum -a 256 "lastdb-$TARGET.tar.gz" | awk '{print $1}')"
-          test "$(jq -r .artifact.sha256 "$manifest")" = "$bundle"
-          test "$(jq -r .target "$manifest")" = "$TARGET"
-          source="$(jq -r .source_git_oid "$manifest")"
-          version="$(jq -r .version "$manifest")"
-          [[ "$source" =~ ^[0-9a-f]{40}$ ]]
-          test "${tag##*-}" = "${source:0:9}"
-          bin="$RUNNER_TEMP/lastdb-bin"
-          mkdir -m 700 "$bin"
-          tar -xzf "lastdb-$TARGET.tar.gz" -C "$bin" lastdb lastdbd
-          chmod 755 "$bin/lastdb" "$bin/lastdbd"
+          # The shared action verified the tarball and both programs against the release
+          # manifest. Check here what the later steps rely on: the channel, the source
+          # commit that reference_relay is built from, and the version the programs report.
+          test "$CHANNEL" = "$WANT_CHANNEL"
+          [[ "$SOURCE" =~ ^[0-9a-f]{40}$ ]]
+          test -n "$VERSION"
           for name in lastdb lastdbd; do
-            expected="$(jq -r --arg name "$name" '.binaries[] | select(.name == $name) | .sha256' "$manifest")"
-            test "$(shasum -a 256 "$bin/$name" | awk '{print $1}')" = "$expected"
-            got="$("$bin/$name" --version)"
-            test "$got" = "$name $version"
+            test -x "$BIN/$name"
+            test "$("$BIN/$name" --version)" = "$name $VERSION"
           done
           {
-            printf 'LASTDB_BIN=%s\n' "$bin"
-            printf 'LASTDB_VERSION=%s\n' "$version"
-            printf 'LASTDB_SOURCE_COMMIT=%s\n' "$source"
+            printf 'LASTDB_CHANNEL=%s\n' "$CHANNEL"
+            printf 'LASTDB_BIN=%s\n' "$BIN"
+            printf 'LASTDB_VERSION=%s\n' "$VERSION"
+            printf 'LASTDB_SOURCE_COMMIT=%s\n' "$SOURCE"
           } >> "$GITHUB_ENV"
           {
-            printf 'LastDB nightly: `%s` (`%s`)\n\n' "$tag" "$version"
-            printf 'LastDB source: `%s`\n\n' "$source"
+            printf 'LastDB %s: `%s` (`%s`)\n\n' "$CHANNEL" "$TAG" "$VERSION"
+            printf 'LastDB source: `%s`\n\n' "$SOURCE"
             printf 'VectorPlace source: `%s`\n' "$GITHUB_SHA"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Check out LastDB source for reference_relay
@@ -164,7 +155,9 @@ jobs:
         with:
           workspaces: ${{ runner.temp }}/lastdb-source -> target
           shared-key: reference-relay-macos-release
-          key: ${{ steps.rust.outputs.version }}
+          # One cache per channel: the two legs build different LastDB commits, and the
+          # warning leg must not feed the gate leg's cache.
+          key: ${{ matrix.lastdb }}-${{ steps.rust.outputs.version }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build source-matched reference_relay
         working-directory: ${{ runner.temp }}/lastdb-source
@@ -244,8 +237,14 @@ jobs:
           fi
           export RELAY_URL="http://$addr"
           export LASTDB_RELAY_URL="http://$addr"
-          printf 'Loopback reference_relay: `%s` (zero AWS traffic)\n' "$RELAY_URL" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Loopback reference_relay on LastDB %s `%s`: `%s` (zero AWS traffic)\n' \
+            "$LASTDB_CHANNEL" "$LASTDB_VERSION" "$RELAY_URL" >> "$GITHUB_STEP_SUMMARY"
           python3 ci/vectorplace_org_share.py --reference-relay --bin-dir "$LASTDB_BIN" --version "$LASTDB_VERSION"
+      - name: Warn when the nightly breaks this app
+        if: ${{ failure() && matrix.lastdb == 'nightly' }}
+        shell: bash
+        run: |
+          echo "::warning title=LastDB nightly::VectorPlace does not pass on the newest LastDB nightly. This does not block. If the stable job passes, report the behavior VectorPlace relies on to EdgeVector/lastdb, so it joins the app contract."
 
   ci-required:
     name: ci-required
