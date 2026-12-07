@@ -106,13 +106,15 @@ export class VectorPlaceInvitations {
     return existing;
   }
 
-  private resumeCreate(intent: Intent): void {
+  private resumeCreate(intent: Intent, retryFailed = false): void {
     if (this.running.has(intent.requestId)) return;
     this.failures.delete(intent.requestId);
     const operation = (async () => {
       // People uses the caller's UUID as its durable operation ID.
-      try { await this.client.getInviteStatus(intent.requestId); return; }
-      catch { /* No People operation yet; resume the same create below. */ }
+      try {
+        const existing = await this.client.getInviteStatus(intent.requestId);
+        if (!(retryFailed && existing.status === 'failed' && existing.retryable === true)) return;
+      } catch { /* No People operation yet; resume the same create below. */ }
       if (!intent.databaseId) {
         const canvas = await this.store.createInvitationCanvas(intent.name ?? '', intent.requestId);
         intent.databaseId = String(canvas.id ?? canvas.databaseId);
@@ -137,7 +139,7 @@ export class VectorPlaceInvitations {
       ...(input.name?.trim() ? { name: input.name.trim() } : {}),
       ...(input.databaseId ? { databaseId: input.databaseId } : {}),
     });
-    this.resumeCreate(intent);
+    this.resumeCreate(intent, true);
     return this.pending(intent);
   }
 

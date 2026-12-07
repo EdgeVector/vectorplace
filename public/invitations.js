@@ -132,7 +132,7 @@ export function createInvitationPanel(ctx) {
     }
     for (const operation of operations) {
       if (operation.direction === 'create' && operation.inviteId &&
-          (TERMINAL.has(operation.status) || operation.status === 'complete')) finishCreate(operation.operationId);
+          ((TERMINAL.has(operation.status) && operation.retryable !== true) || operation.status === 'complete')) finishCreate(operation.operationId);
       const row = document.createElement('div'); row.className = 'invitation-operation';
       row.dataset.operationId = operation.operationId;
       const title = document.createElement('strong');
@@ -184,7 +184,8 @@ export function createInvitationPanel(ctx) {
         if (operation.direction === 'join' && operation.operationId === autoOpenTarget && !opened.has(operation.operationId) &&
             !autoOpenAttempted.has(operation.operationId)) void openCanvas(operation);
       }
-      if (operation.direction === 'create' && operation.status === 'failed' && !operation.inviteId) {
+      if (operation.direction === 'create' && operation.status === 'failed' &&
+          (!operation.inviteId || operation.retryable === true)) {
         const retry = document.createElement('button'); retry.type = 'button'; retry.className = 'btn btn-secondary btn-sm';
         retry.textContent = 'Retry preparation';
         retry.addEventListener('click', async () => {

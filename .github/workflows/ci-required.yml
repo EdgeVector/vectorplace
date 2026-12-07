@@ -177,7 +177,7 @@ jobs:
         with:
           repository: EdgeVector/people
           # People invitation candidate; update to its accepted source before merge.
-          ref: 9d25eebfd14b033b1d12515360c6367ff060dc37
+          ref: b6ba7a10a655ac6fc6b60129129dfef94a8ce53c
           path: people-source
           persist-credentials: false
       - name: Verify People release version
