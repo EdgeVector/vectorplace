@@ -76,7 +76,7 @@ def await_worker_state(node, *, present):
     deadline = time.monotonic() + 45
     home = str(node.home)
     while time.monotonic() < deadline:
-        result = subprocess.run(["ps", "-x", "-o", "command="], capture_output=True,
+        result = subprocess.run(["ps", "-ww", "-x", "-o", "command="], capture_output=True,
                                 text=True, timeout=5)
         require(result.returncode == 0, "invitation_worker_observer")
         found = False
