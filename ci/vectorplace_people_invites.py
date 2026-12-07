@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Run the actual People-backed VectorPlace invite flow on DEV ExeMem.
+"""Run People-backed VectorPlace invitations in the selected ExeMem environment.
 
 One fresh enrolled publisher and one unpaid recipient exercise the real managed
 app sessions, generic cloud mailbox and ordinary publisher-signed grants.
-The trusted private ExeMem operation provisions the publisher's paid DEV account;
+The trusted private ExeMem operation provisions the publisher's paid account;
 public app CI does not receive that authority or claim this cloud proof passed.
 """
 from __future__ import annotations
@@ -25,7 +25,7 @@ import urllib.request
 import uuid
 
 from node import Programs
-from share_node import connect, hex32_id, local_node, no_cloud_account, report, until
+from share_node import hex32_id, local_node, no_cloud_account, report, until
 from support import OperationError, decode_json, failure, require, running, summary
 from vectorplace_org_share import (
     APP, SYNC_SECONDS, apps_dir, fail, install_people, install_vectorplace,
@@ -123,7 +123,7 @@ def await_invitation(address, operation, done):
     fail("invitation_deadline", f"Invitation remained {last_status}")
 
 
-def invitation_flow(publisher, invitee, root):
+def invitation_flow(publisher, invitee, root, environment):
     """Exercise create/join/reload through VectorPlace's actual People-backed API."""
     metadata = publisher.call("/api/version")
     require("mailbox" in metadata.get("extensions", []), "mailbox_release_required",
@@ -175,7 +175,7 @@ def invitation_flow(publisher, invitee, root):
             resumed = canvas_http(joiner_url, "/api/invitations/status?operation=" + join_id)
             require(resumed.get("status") == "ready" and resumed.get("databaseId") == database,
                     "invitation_join_resume")
-    summary("### People invitations in VectorPlace\n\n"
+    summary(f"### People invitations in VectorPlace on {environment.upper()}\n\n"
             "- Managed publisher worker: **pass**\n"
             "- Publisher SIGKILL stops its exact owned worker before restart: **pass**\n"
             "- Prepare an invitation without contact exchange: **pass**\n"
@@ -183,64 +183,23 @@ def invitation_flow(publisher, invitee, root):
             "- Exact canvas opens with verified initial data: **pass**\n"
             "- Publisher and recipient server restart retain their operations: **pass**\n")
 
-def _runtime_dev_exemem_api():
-    """DEV exemem_api from LASTDB_DEV_ENVIRONMENTS_JSON (flat or environments.dev)."""
-    raw = (os.environ.get("LASTDB_DEV_ENVIRONMENTS_JSON") or "").strip()
-    require(bool(raw), "dev_relay_missing",
-            detail="LASTDB_DEV_ENVIRONMENTS_JSON not visible to this repo")
-    doc = json.loads(raw)
-    require(isinstance(doc, dict), "dev_environments_shape")
-    envs = doc.get("environments")
-    if isinstance(envs, dict) and isinstance(envs.get("dev"), dict):
-        entry = envs["dev"]
-    else:
-        entry = doc
-    api = entry.get("exemem_api") if isinstance(entry, dict) else None
-    require(isinstance(api, str) and api.strip(), "dev_exemem_missing")
-    return api.strip().rstrip("/")
-
-
-def require_dev_only():
-    for name in ("LASTDB_ENV", "LASTDB_RELAY_URL", "LASTDB_PROD_RELAY_URL", "LASTDB_DEV_LOCAL_RELAY"):
-        require(not os.environ.get(name), "recipient_environment_override_refused",
-                detail=f"Remove {name}; the unpaid recipient must use invitation-provided routing.")
-    # RELAY_URL selects the safety check only; it does not override native routing.
-    relay = (os.environ.get("RELAY_URL") or "").strip().rstrip("/")
-    require(bool(re.fullmatch(r"https://[a-z0-9]+\.execute-api\.[a-z0-9-]+\.amazonaws\.com", relay)), "dev_relay_missing",
-            detail="RELAY_URL must be the ExeMem DEV HTTPS origin")
-    runtime_dev = _runtime_dev_exemem_api()
-    require(runtime_dev == relay, "relay_not_runtime_dev",
-            detail="RELAY_URL must match LASTDB_DEV_ENVIRONMENTS_JSON exemem_api")
-    # PROD stays in the compiled profile; DEV was removed in lastdb #2269.
-    source = os.environ.get("LASTDB_SOURCE")
-    require(bool(source), "lastdb_source_missing")
-    profile = Path(source) / "lastdb_node/environments.json"
-    require(profile.is_file(), "compiled_profile_missing")
-    endpoints = json.loads(profile.read_text(encoding="utf-8"))["environments"]
-    prod = endpoints.get("prod") if isinstance(endpoints, dict) else None
-    require(isinstance(prod, dict) and isinstance(prod.get("exemem_api"), str) and prod["exemem_api"].strip(),
-            "prod_profile_missing")
-    prod_api = prod["exemem_api"].strip().rstrip("/")
-    require(relay != prod_api, "relay_matches_prod",
-            detail="refusing to run VectorPlace Org sharing against PROD ExeMem")
-
-
-def publisher_provisioning():
+def people_ci_helper(name):
     # Load the shared helper from the exact reviewed People checkout, not a
     # similarly named module elsewhere in the private operation's PYTHONPATH.
-    path = people_root() / "ci/lib/people_paid_publisher.py"
-    require(path.is_file(), "dev_publisher_provision_helper_missing")
-    spec = importlib.util.spec_from_file_location("vectorplace_paid_publisher", path)
-    require(spec is not None and spec.loader is not None, "dev_publisher_provision_helper_missing")
+    path = people_root() / "ci/lib" / f"{name}.py"
+    require(path.is_file(), "people_ci_helper_missing")
+    spec = importlib.util.spec_from_file_location(f"vectorplace_{name}", path)
+    require(spec is not None and spec.loader is not None, "people_ci_helper_missing")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.provisioned_publisher
+    return module
 
 
 def main():
     require_ci()
-    require_dev_only()
-    provisioned_publisher = publisher_provisioning()
+    cloud = people_ci_helper("people_app_environment")
+    environment = cloud.app_environment()
+    provisioned_publisher = people_ci_helper("people_paid_publisher").provisioned_publisher
     os.environ.setdefault("PEOPLE_DIRECT_DAEMON_LOG", "daemon.log")
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -260,12 +219,12 @@ def main():
         with running(publisher, remove_saved=True):
             require("mailbox" in publisher.call("/api/version").get("extensions", []),
                     "mailbox_release_required")
-            connect(programs, publisher)
+            cloud.connect_publisher(programs, publisher)
             with provisioned_publisher(publisher.account):
                 install_people(publisher, people_root())
                 install_vectorplace(publisher)
                 with running(invitee):
-                    invitation_flow(publisher, invitee, root)
+                    invitation_flow(publisher, invitee, root, environment)
     report("Managed app servers and generated daemons stopped; temporary homes removed.")
 
 
