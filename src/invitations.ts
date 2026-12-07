@@ -133,6 +133,10 @@ export class VectorPlaceInvitations {
     return this.pending(intent);
   }
 
+  async inspect(invitation: string) {
+    return this.client.inspectInvite(invitation, { appId: 'vectorplace' });
+  }
+
   async join(input: { requestId: string; invitation: string; name?: string }): Promise<InvitationView> {
     const intent = this.remember({
       requestId: input.requestId, direction: 'join', createdAt: Date.now(),

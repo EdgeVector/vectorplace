@@ -1,3 +1,5 @@
+import { localJson } from './api.js';
+
 // People owns invitations. This panel keeps opaque operation handles and displays progress.
 const TERMINAL = new Set(['expired', 'cancelled', 'failed', 'declined']);
 const LABELS = {
@@ -12,6 +14,9 @@ export function createInvitationPanel(ctx) {
   const container = document.getElementById('invitation-operations');
   const createButton = document.getElementById('invitation-create');
   const roleSelect = document.getElementById('invitation-role');
+  const joinInput = document.getElementById('canvas-join-link');
+  const joinButton = document.getElementById('canvas-join-btn');
+  const preview = document.getElementById('canvas-invitation-preview');
   const requests = new Map();
   const opened = new Set();
   const opening = new Set();
@@ -20,6 +25,9 @@ export function createInvitationPanel(ctx) {
   let autoOpenTarget;
   let refreshing = false;
   let rendered = '';
+  let inspectedInvitation;
+  let inspectionEpoch = 0;
+  let inspectTimer;
   try {
     for (const [key, id] of JSON.parse(localStorage.getItem('vectorplace.invitation-requests') || '[]')) requests.set(key, id);
     autoOpenTarget = localStorage.getItem('vectorplace.active-invitation-join');
@@ -41,12 +49,45 @@ export function createInvitationPanel(ctx) {
   }
 
   async function call(path, body) {
-    const response = await fetch(path, {
+    return localJson(path, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data?.error?.message || 'People could not complete the invitation request.');
-    return data;
+  }
+
+  function readyToJoin() {
+    const value = joinInput.value.trim();
+    return value.startsWith('lastdb-read-v1.') || Boolean(value && value === inspectedInvitation);
+  }
+
+  async function inspectInvitation() {
+    clearTimeout(inspectTimer);
+    const invitation = joinInput.value.trim();
+    if (invitation && invitation === inspectedInvitation) { joinButton.disabled = false; return; }
+    const epoch = ++inspectionEpoch;
+    inspectedInvitation = undefined;
+    preview.replaceChildren();
+    joinButton.disabled = !invitation.startsWith('lastdb-read-v1.');
+    if (!invitation || invitation.startsWith('lastdb-read-v1.')) return;
+    preview.textContent = 'Checking invitation with People…';
+    try {
+      const detail = await call('/api/invitations/inspect', { invitation });
+      if (epoch !== inspectionEpoch || joinInput.value.trim() !== invitation) return;
+      preview.replaceChildren();
+      const access = { read: 'Can view', submit: 'Can propose additions and edit own items', write: 'Can edit any item' };
+      for (const text of [
+        access[detail.role] || detail.role,
+        `Publisher: ${detail.publisher}`,
+        `Canvas: ${detail.databaseId}`,
+        `Invite ends ${new Date(detail.expiresAt).toLocaleString()}`,
+        'The publisher identity comes from this invitation. Confirm it with the person who sent it.',
+      ]) {
+        const line = document.createElement('p'); line.textContent = text; preview.appendChild(line);
+      }
+      inspectedInvitation = invitation;
+      joinButton.disabled = false;
+    } catch (error) {
+      if (epoch === inspectionEpoch) preview.textContent = error.message;
+    }
   }
 
   async function copyInvitation(operation) {
@@ -166,9 +207,7 @@ export function createInvitationPanel(ctx) {
     if (refreshing) return;
     refreshing = true;
     try {
-      const response = await fetch('/api/invitations');
-      const data = await response.json();
-      if (!response.ok) throw new Error(data?.error?.message || 'Invitation progress is unavailable.');
+      const data = await localJson('/api/invitations');
       render(data.operations || [], data.workerError);
       createButton.disabled = !Boolean(ctx.getInfo()?.may?.grant);
     } catch (error) { ctx.showError(error.message); }
@@ -184,6 +223,7 @@ export function createInvitationPanel(ctx) {
   }
 
   async function join(invitation, name) {
+    if (invitation !== inspectedInvitation) throw new Error('Review the invitation details before joining.');
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(invitation));
     const key = [...new Uint8Array(digest)].map((v) => v.toString(16).padStart(2, '0')).join('');
     const id = requestId(`join:${key}`);
@@ -210,15 +250,27 @@ export function createInvitationPanel(ctx) {
     if (!document.getElementById('canvas-modal').classList.contains('hidden')) void refresh();
   }, 2500);
 
+  joinButton.disabled = true;
+  joinInput.addEventListener('input', () => {
+    inspectionEpoch += 1;
+    inspectedInvitation = undefined;
+    preview.replaceChildren();
+    joinButton.disabled = !joinInput.value.trim().startsWith('lastdb-read-v1.');
+    clearTimeout(inspectTimer);
+    inspectTimer = setTimeout(() => void inspectInvitation(), 250);
+  });
+  joinInput.addEventListener('blur', () => void inspectInvitation());
+
   // A local app link can prefill Join. Opening a link never accepts it silently.
   if (location.hash.startsWith('#invite=')) {
     const invitation = new URLSearchParams(location.hash.slice(1)).get('invite');
     history.replaceState(null, '', `${location.pathname}${location.search}`);
     if (invitation) {
       document.getElementById('canvas-join-link').value = invitation;
+      void inspectInvitation();
       setTimeout(() => ctx.showJoin(), 0);
     }
   }
 
-  return { createCanvas, join, refresh };
+  return { createCanvas, join, refresh, inspectInvitation, readyToJoin };
 }

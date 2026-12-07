@@ -3645,4 +3645,6 @@ body.present-mode #btn-palette {
 
 .invitation-operation p { margin: 0; }
 .invitation-operation textarea { align-self: stretch; width: 100%; resize: vertical; }
+.invitation-preview { overflow-wrap: anywhere; }
+.invitation-preview p { margin: 4px 0; }
 #legacy-sharing-details summary { cursor: pointer; color: var(--text-muted); margin-bottom: 12px; }

@@ -1,5 +1,6 @@
 // Modals for VectorPlace v0.2: Mermaid Import, Canvas Switcher & Share, and Structured Block / Pin Editor.
 import { createInvitationPanel } from './invitations.js';
+import { localJson } from './api.js';
 
 const MERMAID_TEMPLATES = [
   {
@@ -327,8 +328,7 @@ export function createModals(ctx) {
   document.getElementById('legacy-sharing-details').addEventListener('toggle', async (event) => {
     if (!event.currentTarget.open) return;
     try {
-      const response = await fetch('/api/canvases/share');
-      if (response.ok) renderSharePanel(await response.json());
+      renderSharePanel(await localJson('/api/canvases/share'));
     } catch (error) { showCanvasError(error.message); }
   });
 
@@ -547,17 +547,10 @@ export function createModals(ctx) {
 
     try {
       void invitations.refresh();
-      const canvasesRes = await fetch('/api/canvases').then(async (r) => ({ ok: r.ok, data: await r.json() }));
-
-      if (canvasesRes.ok) {
-        renderCanvasesList(canvasesRes.data);
-      } else {
-        showCanvasError(canvasesRes.data?.error?.message || 'Could not load canvases.');
-      }
+      renderCanvasesList(await localJson('/api/canvases'));
 
       if (document.getElementById('legacy-sharing-details').open) {
-        const shareRes = await fetch('/api/canvases/share');
-        if (shareRes.ok) renderSharePanel(await shareRes.json());
+        renderSharePanel(await localJson('/api/canvases/share'));
       }
     } catch (err) {
       showCanvasError(err instanceof Error ? err.message : String(err));
@@ -591,16 +584,11 @@ export function createModals(ctx) {
         canvasCreateInput.value = '';
         return;
       }
-      const res = await fetch('/api/canvases/create', {
+      const data = await localJson('/api/canvases/create', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        showCanvasError(data?.error?.message || 'Failed to create canvas.');
-        return;
-      }
       canvasCreateInput.value = '';
       closeCanvasModal();
       ctx.onCanvasSwitched(data, `Created & switched to "${name}"`);
@@ -634,26 +622,23 @@ export function createModals(ctx) {
         await invitations.join(link, name);
         canvasJoinLinkInput.value = '';
         canvasJoinNameInput.value = '';
+        void invitations.inspectInvitation();
         return;
       }
-      const res = await fetch('/api/canvases/accept', {
+      const data = await localJson('/api/canvases/accept', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ link, ...(name ? { name } : {}) }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        showCanvasError(data?.error?.message || 'Failed to join shared canvas.');
-        return;
-      }
       canvasJoinLinkInput.value = '';
       canvasJoinNameInput.value = '';
+      void invitations.inspectInvitation();
       closeCanvasModal();
       ctx.onCanvasSwitched(data, `Joined "${data.info?.database_name || name || 'shared canvas'}"`);
     } catch (err) {
       showCanvasError(err instanceof Error ? err.message : String(err));
     } finally {
-      canvasJoinBtn.disabled = false;
+      canvasJoinBtn.disabled = !invitations.readyToJoin();
     }
   });
 

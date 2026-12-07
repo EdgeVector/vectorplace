@@ -366,6 +366,10 @@ export function startServer(store: VectorPlaceStore, options: ServerOptions = {}
           if (req.method === 'GET' && path === '/api/invitations/status') {
             return json(await invitations.status(url.searchParams.get('operation') ?? ''));
           }
+          if (req.method === 'POST' && path === '/api/invitations/inspect') {
+            const body = await req.json() as { invitation: string };
+            return json(await invitations.inspect(body.invitation));
+          }
           if (req.method === 'POST' && path === '/api/invitations/create') {
             const body = await req.json() as { requestId: string; name?: string; databaseId?: string; role?: 'read' | 'submit' | 'write' };
             return json(invitations.create(body), 202);

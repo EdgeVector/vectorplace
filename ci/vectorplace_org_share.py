@@ -292,6 +292,11 @@ def invitation_flow(publisher, invitee, root):
         resumed = await_invitation(owner_url, request_id, lambda value: isinstance(value.get("invitation"), str))
         require(resumed.get("invitation") == invitation, "invitation_create_resume")
         with canvas_server(invitee, root, "invite-recipient") as joiner_url:
+            preview = canvas_http(joiner_url, "/api/invitations/inspect", {"invitation": invitation})
+            require(preview.get("databaseId") == database and preview.get("role") == "submit",
+                    "invitation_preview_details")
+            require(not canvas_http(joiner_url, "/api/invitations").get("operations"),
+                    "invitation_preview_does_not_join")
             join_id = str(uuid.uuid4())
             receipt = canvas_http(joiner_url, "/api/invitations/join", {
                 "requestId": join_id, "invitation": invitation, "name": "Invited canvas",
