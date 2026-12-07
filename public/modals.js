@@ -7,7 +7,7 @@ const MERMAID_TEMPLATES = [
     frameTitle: 'LastDB Whole-DB Sharing',
     source: [
       'flowchart LR',
-      '  owner[Owner Node | Settles & grants] -->|publishes log| relay[ExeMem Relay | Encrypted mailbox]',
+      '  owner[Owner Node | Settles & grants] -->|publishes log| relay[LastDB Cloud Relay | Encrypted mailbox]',
       '  writer[Writer Node | Direct commits] -->|write| relay',
       '  contrib[Contributor | Layer 2 submit] -.->|sealed proposal| relay',
       '  relay -->|verifies & settles| owner',

@@ -2,7 +2,7 @@
 
 Team vector architecture whiteboard, async design-review board, and live status canvas over [LastDB](https://github.com/EdgeVector/lastdb) — **zero centralized database**.
 
-Every participant runs VectorPlace against their own local LastDB replica over the app Unix socket (`LASTDB_SOCKET_PATH`). ExeMem (or the local dev loopback relay) only relays encrypted signed logs.
+Every participant runs VectorPlace against their own local LastDB replica over the app Unix socket (`LASTDB_SOCKET_PATH`). LastDB Cloud (or the local dev loopback relay) only relays encrypted signed logs.
 
 ## What's New in v0.2 (Kinetic War Room)
 
