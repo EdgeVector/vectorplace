@@ -6,7 +6,9 @@ name: ci-required
 # syncs (Tom, 2026-12-04). Modeled on EdgeVector/people DEV sharing Org
 # (people#66): released LastDB on macOS arm64, People >=1.0.17, VectorPlace from
 # this checkout, publisher `backup connect --dev`, unpaid writer + reader.
-# The final job `ci-required` is the protected status name. Keep it verbatim.
+# ExeMem DEV endpoints come from secrets.LASTDB_DEV_ENVIRONMENTS_JSON (lastdb
+# #2269); an empty or missing secret fails with a clear message. The final job
+# `ci-required` is the protected status name. Keep it verbatim.
 
 on:
   pull_request:
@@ -133,12 +135,12 @@ jobs:
             printf 'LastDB source: `%s`\n\n' "$source"
             printf 'VectorPlace source: `%s`\n' "$GITHUB_SHA"
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Check out LastDB source for the DEV endpoint profile
+      - name: Check out LastDB source for the PROD endpoint profile
         env:
           GIT_TERMINAL_PROMPT: "0"
         run: |
           set -euo pipefail
-          # environments.json only — never cargo-build LastDB.
+          # environments.json (prod only after lastdb #2269) — never cargo-build LastDB.
           source="$RUNNER_TEMP/lastdb-source"
           env -u GH_TOKEN -u GITHUB_TOKEN git clone --no-checkout --filter=blob:none \
             https://github.com/EdgeVector/lastdb.git "$source"
@@ -147,17 +149,37 @@ jobs:
           test -f "$source/lastdb_node/environments.json"
           printf 'LASTDB_SOURCE=%s\n' "$source" >> "$GITHUB_ENV"
       - name: Resolve ExeMem DEV relay
+        env:
+          LASTDB_DEV_ENVIRONMENTS_JSON: ${{ secrets.LASTDB_DEV_ENVIRONMENTS_JSON }}
         run: |
           set -euo pipefail
-          url="$(jq -r '.environments.dev.exemem_api' "$LASTDB_SOURCE/lastdb_node/environments.json")"
-          prod="$(jq -r '.environments.prod.exemem_api' "$LASTDB_SOURCE/lastdb_node/environments.json")"
-          [[ "$url" =~ ^https://[a-z0-9]+\.execute-api\.[a-z0-9-]+\.amazonaws\.com$ ]]
-          test "$url" != "$prod"
+          # lastdb #2269 removed environments.dev; DEV endpoints arrive only via this secret.
+          if [ -z "${LASTDB_DEV_ENVIRONMENTS_JSON:-}" ]; then
+            echo "LASTDB_DEV_ENVIRONMENTS_JSON not visible to this repo" >&2
+            exit 1
+          fi
+          while IFS= read -r secret_val; do
+            [ -n "$secret_val" ] && printf '::add-mask::%s\n' "$secret_val"
+          done < <(jq -r '(.environments.dev // .) | [.exemem_api, .registry_index, .registry_api, .registry_list_key, .node_index, (.node_release_keys[]? // empty)] | .[] | strings' <<<"$LASTDB_DEV_ENVIRONMENTS_JSON")
+          url="$(jq -er '(.environments.dev // .).exemem_api' <<<"$LASTDB_DEV_ENVIRONMENTS_JSON")"
+          url="${url%/}"
+          prod="$(jq -er '.environments.prod.exemem_api' "$LASTDB_SOURCE/lastdb_node/environments.json")"
+          prod="${prod%/}"
+          # Bash 3.2 on macOS: a bare failed [[ ]] under set -e can continue; force exit.
+          if ! [[ "$url" =~ ^https://[a-z0-9]+\.execute-api\.[a-z0-9-]+\.amazonaws\.com$ ]]; then
+            echo "ExeMem DEV relay origin is not a valid execute-api HTTPS origin" >&2
+            exit 1
+          fi
+          if [ "$url" = "$prod" ]; then
+            echo "ExeMem DEV relay origin must not match PROD" >&2
+            exit 1
+          fi
+          printf '::add-mask::%s\n' "$url"
           {
             printf 'RELAY_URL=%s\n' "$url"
             printf 'LASTDB_RELAY_URL=%s\n' "$url"
           } >> "$GITHUB_ENV"
-          printf 'ExeMem DEV relay origin: `%s`\n' "$url" >> "$GITHUB_STEP_SUMMARY"
+          printf 'ExeMem DEV relay origin resolved from `LASTDB_DEV_ENVIRONMENTS_JSON`\n' >> "$GITHUB_STEP_SUMMARY"
       - name: Check out People 1.0.18 (release with --org/grant/invite)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -184,10 +206,15 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}/people-source/ci:${{ github.workspace }}/people-source/ci/lib
           PYTHONPYCACHEPREFIX: ${{ runner.temp }}/pycache
+          # Passed through Programs.environment into `backup connect --dev` and require_dev_only().
+          LASTDB_DEV_ENVIRONMENTS_JSON: ${{ secrets.LASTDB_DEV_ENVIRONMENTS_JSON }}
         run: |
           set -euo pipefail
           # No secret skip: missing DEV endpoint / binaries / People source already failed above.
-          # backup connect --dev is self-serve; this job needs no repo secrets.
+          if [ -z "${LASTDB_DEV_ENVIRONMENTS_JSON:-}" ]; then
+            echo "LASTDB_DEV_ENVIRONMENTS_JSON not visible to this repo" >&2
+            exit 1
+          fi
           python3 ci/vectorplace_org_share.py --bin-dir "$LASTDB_BIN" --version "$LASTDB_VERSION"
 
   ci-required:

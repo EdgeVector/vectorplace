@@ -400,23 +400,46 @@ def reader_refused(reader, database):
     report("Reader write was refused and left no Reader sticky on the canvas.")
 
 
+def _runtime_dev_exemem_api():
+    """DEV exemem_api from LASTDB_DEV_ENVIRONMENTS_JSON (flat or environments.dev)."""
+    raw = (os.environ.get("LASTDB_DEV_ENVIRONMENTS_JSON") or "").strip()
+    require(bool(raw), "dev_relay_missing",
+            detail="LASTDB_DEV_ENVIRONMENTS_JSON not visible to this repo")
+    doc = json.loads(raw)
+    require(isinstance(doc, dict), "dev_environments_shape")
+    envs = doc.get("environments")
+    if isinstance(envs, dict) and isinstance(envs.get("dev"), dict):
+        entry = envs["dev"]
+    else:
+        entry = doc
+    api = entry.get("exemem_api") if isinstance(entry, dict) else None
+    require(isinstance(api, str) and api.strip(), "dev_exemem_missing")
+    return api.strip().rstrip("/")
+
+
 def require_dev_only():
-    relay = os.environ.get("LASTDB_RELAY_URL") or os.environ.get("RELAY_URL") or ""
+    relay = (os.environ.get("LASTDB_RELAY_URL") or os.environ.get("RELAY_URL") or "").strip().rstrip("/")
     require(relay.startswith("https://") and "amazonaws.com" in relay, "dev_relay_missing",
             detail="LASTDB_RELAY_URL/RELAY_URL must be the ExeMem DEV HTTPS origin")
-    prod = os.environ.get("LASTDB_PROD_RELAY_URL", "https://jdsx4ixk2i.execute-api.us-west-2.amazonaws.com")
-    require(relay.rstrip("/") != prod.rstrip("/"), "prod_relay_forbidden",
-            detail="refusing to run VectorPlace Org sharing against PROD ExeMem")
-    # Compiled profile must also name the same DEV endpoint when present.
+    runtime_dev = _runtime_dev_exemem_api()
+    require(runtime_dev == relay, "relay_not_runtime_dev",
+            detail="LASTDB_RELAY_URL must match LASTDB_DEV_ENVIRONMENTS_JSON exemem_api")
+    # PROD stays in the compiled profile; DEV was removed in lastdb #2269.
     source = os.environ.get("LASTDB_SOURCE")
-    if source:
-        profile = Path(source) / "lastdb_node/environments.json"
-        require(profile.is_file(), "compiled_profile_missing")
-        endpoints = json.loads(profile.read_text(encoding="utf-8"))["environments"]
-        require(endpoints["dev"]["exemem_api"].rstrip("/") == relay.rstrip("/"),
-                "relay_not_compiled_dev")
-        require(endpoints["prod"]["exemem_api"].rstrip("/") != relay.rstrip("/"),
-                "relay_matches_prod")
+    require(bool(source), "lastdb_source_missing")
+    profile = Path(source) / "lastdb_node/environments.json"
+    require(profile.is_file(), "compiled_profile_missing")
+    endpoints = json.loads(profile.read_text(encoding="utf-8"))["environments"]
+    prod = endpoints.get("prod") if isinstance(endpoints, dict) else None
+    require(isinstance(prod, dict) and isinstance(prod.get("exemem_api"), str) and prod["exemem_api"].strip(),
+            "prod_profile_missing")
+    prod_api = prod["exemem_api"].strip().rstrip("/")
+    require(relay != prod_api, "relay_matches_prod",
+            detail="refusing to run VectorPlace Org sharing against PROD ExeMem")
+    override = (os.environ.get("LASTDB_PROD_RELAY_URL") or "").strip().rstrip("/")
+    if override:
+        require(relay != override, "prod_relay_forbidden",
+                detail="refusing to run VectorPlace Org sharing against PROD ExeMem")
 
 
 def require_ci():
