@@ -33,6 +33,7 @@ VectorPlace window, review the publisher identity, access and expiry, and press
 **Join**. Existing canvases have **Invite someone**.
 The default access allows proposals and edits to the recipient's own items;
 the access selector also offers viewing or editing any item.
+The displayed expiry is the fixed end of both the invitation and its access.
 
 People handles the invitation and signed grants. Keep the publisher's VectorPlace
 server running while someone joins; its People worker continues when the browser

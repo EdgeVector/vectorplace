@@ -78,7 +78,7 @@ export function createInvitationPanel(ctx) {
         access[detail.role] || detail.role,
         `Publisher: ${detail.publisher}`,
         `Canvas: ${detail.databaseId}`,
-        `Invite ends ${new Date(detail.expiresAt).toLocaleString()}`,
+        `Invitation and access expire ${new Date(detail.expiresAt).toLocaleString()}`,
         'The publisher identity comes from this invitation. Confirm it with the person who sent it.',
       ]) {
         const line = document.createElement('p'); line.textContent = text; preview.appendChild(line);
@@ -145,7 +145,7 @@ export function createInvitationPanel(ctx) {
       detail.textContent = operation.error || [
         operation.canvasName || (operation.direction === 'create' ? 'Canvas invitation' : 'Joining a canvas'),
         operation.role ? `Access: ${operation.role}` : '',
-        operation.expiresAt ? `Invite ends ${new Date(operation.expiresAt).toLocaleString()}` : '',
+        operation.expiresAt ? `Invitation and access expire ${new Date(operation.expiresAt).toLocaleString()}` : '',
         operation.status === 'waiting' ? 'The publisher must keep VectorPlace running. Their browser can be closed.' : '',
       ].filter(Boolean).join(' · ');
       row.appendChild(detail);
