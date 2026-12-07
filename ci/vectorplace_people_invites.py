@@ -225,6 +225,7 @@ def main():
             cloud.connect_publisher(programs, publisher)
             with provisioned_publisher(publisher.account):
                 install_people(publisher, people_root())
+                people_ci_helper("people_paid_target").prove_paid_target_boundary(publisher)
                 install_vectorplace(publisher)
                 with running(invitee):
                     invitation_flow(publisher, invitee, root, environment)

@@ -5,6 +5,6 @@
   "type": "module",
   "dependencies": {
     "@lastdb/app-sdk": "0.27.0",
-    "@lastdb/people-client": "git+https://github.com/EdgeVector/people.git#080fbf1eb81581a1757968d81ffc126325ea9f44"
+    "@lastdb/people-client": "git+https://github.com/EdgeVector/people.git#6f9834a401907cd310d401993f3e98d177d5503d"
   }
 }
