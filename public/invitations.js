@@ -104,7 +104,8 @@ export function createInvitationPanel(ctx) {
       detail.textContent = operation.error || [
         operation.canvasName || (operation.direction === 'create' ? 'Canvas invitation' : 'Joining a canvas'),
         operation.role ? `Access: ${operation.role}` : '',
-        operation.expiresAt ? `Ends ${new Date(operation.expiresAt).toLocaleString()}` : '',
+        operation.expiresAt ? `Invite ends ${new Date(operation.expiresAt).toLocaleString()}` : '',
+        operation.status === 'waiting' ? 'The publisher must keep VectorPlace running. Their browser can be closed.' : '',
       ].filter(Boolean).join(' · ');
       row.appendChild(detail);
       if (operation.invitation && !TERMINAL.has(operation.status)) {
