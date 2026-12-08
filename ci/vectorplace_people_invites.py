@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import re
+import selectors
 import shlex
 import signal
 import subprocess
@@ -22,7 +23,6 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-import uuid
 
 from node import Programs
 from share_node import hex32_id, local_node, no_cloud_account, report, until
@@ -31,6 +31,51 @@ from vectorplace_org_share import (
     APP, SYNC_SECONDS, apps_dir, fail, install_people, install_vectorplace,
     launcher_env, people_root, require_ci, vectorplace,
 )
+
+
+class BrowserOperation:
+    """One real Chrome session; private stdin/stdout never become CI logs."""
+    def __init__(self, root):
+        self.serial = 0
+        self.process = subprocess.Popen(
+            ["bun", str(Path(__file__).with_name("vectorplace_browser.mjs")), str(root)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        )
+
+    def __enter__(self):
+        return self
+
+    def action(self, action, **fields):
+        self.serial += 1
+        message = json.dumps({"id": self.serial, "action": action, **fields}).encode() + b"\n"
+        try:
+            self.process.stdin.write(message)
+            self.process.stdin.flush()
+            with selectors.DefaultSelector() as ready:
+                ready.register(self.process.stdout, selectors.EVENT_READ)
+                require(bool(ready.select(180)), "browser_" + action + "_deadline")
+            reply = decode_json(self.process.stdout.readline())
+        except (OSError, ValueError):
+            fail("browser_" + action + "_process")
+        require(reply.get("id") == self.serial and "error" not in reply, "browser_" + action,
+                detail=reply.get("error") or "unexpected browser operation reply")
+        result = reply.get("result") or {}
+        if result.get("screenshot"):
+            picture = result["screenshot"]
+            summary(f"- Actual browser {action}: **pass**; redacted `{picture['file']}` SHA-256 `{picture['sha256']}`")
+        return result
+
+    def __exit__(self, *_):
+        try:
+            if self.process.poll() is None:
+                self.action("close")
+            self.process.stdin.close()
+            self.process.wait(timeout=15)
+        finally:
+            if self.process.poll() is None:
+                self.process.terminate()
+                self.process.wait(timeout=15)
+            self.process.stdout.close()
 
 
 @contextmanager
@@ -126,7 +171,7 @@ def await_invitation(address, operation, done):
     fail("invitation_deadline", f"Invitation remained {last_status}")
 
 
-def invitation_flow(publisher, invitee, root, environment):
+def invitation_flow(publisher, invitee, root, environment, browser):
     """Exercise create/join/reload through VectorPlace's actual People-backed API."""
     metadata = publisher.call("/api/version")
     require("mailbox" in metadata.get("extensions", []), "mailbox_release_required",
@@ -134,13 +179,11 @@ def invitation_flow(publisher, invitee, root, environment):
     install_people(invitee, people_root())
     install_vectorplace(invitee)
     no_cloud_account(invitee)
-    request_id = str(uuid.uuid4())
     with canvas_server(publisher, root, "invite-owner-create", crash=True) as owner_url:
         active_before = canvas_http(owner_url, "/api/info")["info"]["database_id"]
-        started = canvas_http(owner_url, "/api/invitations/create", {
-            "requestId": request_id, "name": "People invitation canvas", "role": "submit",
-        })
-        require(started.get("operationId") == request_id, "invitation_create_handle")
+        started = browser.action("create", url=owner_url, name="People invitation canvas")
+        request_id = started.get("operationId")
+        require(isinstance(request_id, str), "invitation_create_handle")
         prepared = await_invitation(owner_url, request_id, lambda value: isinstance(value.get("invitation"), str))
         database = hex32_id(prepared.get("databaseId"), "invitation_database")
         invitation = prepared["invitation"]
@@ -152,43 +195,43 @@ def invitation_flow(publisher, invitee, root, environment):
                 "invitation_create_preserves_active_canvas")
         vectorplace(publisher, "sticky", "--title", "People invitation proof", "--text",
                     "Canvas content delivered through a People invitation", "--db", database, "--json")
+        browser.action("copy")
         await_worker_state(publisher, present=True)
-    # The first server was killed abruptly; its worker must stop before restart.
-    # Recovery retains the same invitation, never another grant or token.
-    with canvas_server(publisher, root, "invite-owner-resume") as owner_url:
-        resumed = await_invitation(owner_url, request_id, lambda value: isinstance(value.get("invitation"), str))
-        require(resumed.get("invitation") == invitation, "invitation_create_resume")
-        require(any(item.get("id") == database and item.get("name") == "People invitation canvas"
-                    for item in canvas_http(owner_url, "/api/canvases").get("canvases", [])),
-                "invitation_friendly_name_resume")
-        with canvas_server(invitee, root, "invite-recipient") as joiner_url:
-            preview = canvas_http(joiner_url, "/api/invitations/inspect", {"invitation": invitation})
-            require(preview.get("databaseId") == database and preview.get("role") == "submit",
-                    "invitation_preview_details")
-            require(not canvas_http(joiner_url, "/api/invitations").get("operations"),
-                    "invitation_preview_does_not_join")
-            join_id = str(uuid.uuid4())
-            receipt = canvas_http(joiner_url, "/api/invitations/join", {
-                "requestId": join_id, "invitation": invitation, "name": "Invited canvas",
-            })
-            require(receipt.get("operationId") == join_id, "invitation_join_handle")
+    # The publisher worker is gone, so the real recipient must wait after Join.
+    browser.action("offline")
+    with canvas_server(invitee, root, "invite-recipient") as joiner_url:
+        browser.action("preview", url=joiner_url, invitation=invitation, name="Invited canvas")
+        require(not canvas_http(joiner_url, "/api/invitations").get("operations"),
+                "invitation_preview_does_not_join")
+        joined = browser.action("join")
+        join_id = joined.get("operationId")
+        require(isinstance(join_id, str), "invitation_join_handle")
+        require(canvas_http(joiner_url, "/api/invitations/status?operation=" + join_id).get("status") == "waiting",
+                "invitation_waits_for_publisher")
+        with canvas_server(publisher, root, "invite-owner-resume") as owner_url:
+            resumed = await_invitation(owner_url, request_id, lambda value: value.get("inviteId") == prepared.get("inviteId"))
+            require(resumed.get("databaseId") == database, "invitation_create_resume")
+            require(any(item.get("id") == database and item.get("name") == "People invitation canvas"
+                        for item in canvas_http(owner_url, "/api/canvases").get("canvases", [])),
+                    "invitation_friendly_name_resume")
             received = await_invitation(joiner_url, join_id, lambda value: value.get("status") == "ready")
             require(received.get("databaseId") == database, "invitation_join_database")
-            selected = canvas_http(joiner_url, "/api/canvases/select", {"database": database})
+            browser.action("ready")
+            selected = canvas_http(joiner_url, "/api/info")
             require((selected.get("info") or {}).get("connection_state") == "ready", "invitation_canvas_ready")
             require((selected.get("info") or {}).get("database_name") == "Invited canvas",
                     "invitation_friendly_join_name")
             until("invitation_canvas_data",
                   lambda: any(item.get("element_title") == "People invitation proof"
-                              for item in canvas_http(joiner_url, "/api/elements").get("elements", [])),
-                  bool)
-        with canvas_server(invitee, root, "invite-recipient-resume") as joiner_url:
-            resumed = canvas_http(joiner_url, "/api/invitations/status?operation=" + join_id)
-            require(resumed.get("status") == "ready" and resumed.get("databaseId") == database,
-                    "invitation_join_resume")
-            selected = canvas_http(joiner_url, "/api/canvases/select", {"database": database})
-            require((selected.get("info") or {}).get("database_name") == "Invited canvas",
-                    "invitation_friendly_join_name_resume")
+                              for item in canvas_http(joiner_url, "/api/elements").get("elements", [])), bool)
+    with canvas_server(invitee, root, "invite-recipient-resume") as joiner_url:
+        resumed = canvas_http(joiner_url, "/api/invitations/status?operation=" + join_id)
+        require(resumed.get("status") == "ready" and resumed.get("databaseId") == database,
+                "invitation_join_resume")
+        browser.action("resume", url=joiner_url)
+        selected = canvas_http(joiner_url, "/api/info")
+        require((selected.get("info") or {}).get("database_name") == "Invited canvas",
+                "invitation_friendly_join_name_resume")
     summary(f"### People invitations in VectorPlace on {environment.upper()}\n\n"
             "- Managed publisher worker: **pass**\n"
             "- Publisher SIGKILL stops its exact owned worker before restart: **pass**\n"
@@ -239,7 +282,8 @@ def main():
                 people_ci_helper("people_paid_target").prove_paid_target_boundary(publisher)
                 install_vectorplace(publisher)
                 with running(invitee):
-                    invitation_flow(publisher, invitee, root, environment)
+                    with BrowserOperation(root) as browser:
+                        invitation_flow(publisher, invitee, root, environment, browser)
     report("Managed app servers and generated daemons stopped; temporary homes removed.")
 
 

@@ -61,6 +61,8 @@ jobs:
         run: ./bin/vectorplace --version
       - name: Org-share recipe syntax
         run: python3 -m py_compile ci/vectorplace_org_share.py ci/vectorplace_people_invites.py
+      - name: Browser operation syntax
+        run: bun build --target=bun --outdir "${RUNNER_TEMP}/vp-ci-browser" ci/vectorplace_browser.mjs
 
   org-share:
     name: Org sharing on LastDB ${{ matrix.lastdb }}
