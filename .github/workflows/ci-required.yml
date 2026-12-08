@@ -17,7 +17,7 @@ name: ci-required
 # not build LastDB; only reference_relay, a harness the release bundle does not
 # ship, is compiled from the LastDB source at the commit the release names.
 # The final job `ci-required` is the protected status name. Keep it verbatim.
-# The private ExeMem mailbox-invite-proof operation separately exercises the
+# The private LastDB Cloud mailbox-invite-proof operation separately exercises the
 # actual paid DEV mailbox path before invitation changes merge or release.
 
 on:
