@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Run People-backed VectorPlace invitations in the selected ExeMem environment.
+"""Run People-backed VectorPlace invitations in the selected LastDB Cloud environment.
 
 One fresh enrolled publisher and one unpaid recipient exercise the real managed
 app sessions, generic cloud mailbox and ordinary publisher-signed grants.
-The trusted private ExeMem operation provisions the publisher's paid account;
+The trusted private LastDB Cloud operation provisions the publisher's paid account;
 public app CI does not receive that authority or claim this cloud proof passed.
 """
 from __future__ import annotations
