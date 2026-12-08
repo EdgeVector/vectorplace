@@ -9,6 +9,7 @@ import {
   buildStickyElement,
 } from './blocks.ts';
 import { parseAndLayoutMermaid } from './mermaid.ts';
+import type { VectorPlaceInvitations } from './invitations.ts';
 import {
   isPortSide,
   MAX_ELEMENT_SPAN,
@@ -334,6 +335,7 @@ function normalizeElementPayload(raw: unknown, store: VectorPlaceStore): NewElem
 export interface ServerOptions {
   host?: string;
   port?: number;
+  invitations?: VectorPlaceInvitations;
 }
 
 export function startServer(store: VectorPlaceStore, options: ServerOptions = {}) {
@@ -351,6 +353,36 @@ export function startServer(store: VectorPlaceStore, options: ServerOptions = {}
       const path = url.pathname;
 
       try {
+        if (path.startsWith('/api/invitations')) {
+          const origin = req.headers.get('origin');
+          const allowedHosts = new Set(['localhost', '127.0.0.1', '[::1]', host]);
+          if (!allowedHosts.has(url.hostname) || (origin && origin !== url.origin) ||
+              req.headers.get('sec-fetch-site') === 'cross-site') {
+            return json({ error: { code: 'forbidden', message: 'Open invitations from this VectorPlace window.' } }, 403);
+          }
+          const invitations = options.invitations;
+          if (!invitations) return json({ error: { code: 'unavailable', message: 'People invitations are unavailable.' } }, 503);
+          if (req.method === 'GET' && path === '/api/invitations') return json(await invitations.list());
+          if (req.method === 'GET' && path === '/api/invitations/status') {
+            return json(await invitations.status(url.searchParams.get('operation') ?? ''));
+          }
+          if (req.method === 'POST' && path === '/api/invitations/inspect') {
+            const body = await req.json() as { invitation: string };
+            return json(await invitations.inspect(body.invitation));
+          }
+          if (req.method === 'POST' && path === '/api/invitations/create') {
+            const body = await req.json() as { requestId: string; name?: string; databaseId?: string; role?: 'read' | 'submit' | 'write' };
+            return json(invitations.create(body), 202);
+          }
+          if (req.method === 'POST' && path === '/api/invitations/join') {
+            const body = await req.json() as { requestId: string; invitation: string; name?: string };
+            return json(await invitations.join(body), 202);
+          }
+          if (req.method === 'POST' && path === '/api/invitations/cancel') {
+            const body = await req.json() as { operationId: string };
+            return json(await invitations.cancel(body.operationId));
+          }
+        }
         if (req.method === 'GET' && path === '/api/info') {
           const info = store.getInfo();
           return json({

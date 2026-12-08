@@ -1,13 +1,13 @@
 {
   "app_id": "vectorplace",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "audience": "public",
   "metadata": {
     "display_name": "VectorPlace",
     "description": "Massively multiplayer vector architecture canvas, sticky-note review board, and stamp mural over LastDB — zero centralized database.",
     "homepage_url": "https://github.com/EdgeVector/vectorplace"
   },
-  "dependencies": {},
+  "dependencies": { "people": "^1.1.0" },
   "access": {
     "read": [
       "vectorplace/Element"
@@ -16,6 +16,7 @@
       "vectorplace/Element"
     ],
     "extensions": [
+      "app_bind",
       "changes",
       "databases"
     ]

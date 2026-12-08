@@ -1,0 +1,389 @@
+#!/usr/bin/env python3
+"""Run People-backed VectorPlace invitations in the selected ExeMem environment.
+
+One fresh enrolled publisher and one unpaid recipient exercise the real managed
+app sessions, generic cloud mailbox and ordinary publisher-signed grants.
+The trusted private ExeMem operation provisions the publisher's paid account;
+public app CI does not receive that authority or claim this cloud proof passed.
+"""
+from __future__ import annotations
+
+import argparse
+from contextlib import contextmanager
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import selectors
+import shlex
+import signal
+import shutil
+import subprocess
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+from node import Programs
+from share_node import hex32_id, local_node, no_cloud_account, report, until
+from support import OperationError, decode_json, failure, require, running, summary
+from vectorplace_org_share import (
+    APP, SYNC_SECONDS, apps_dir, fail, install_people, install_vectorplace,
+    launcher_env, people_root, require_ci, vectorplace,
+)
+
+INVITE_STATUSES = {"preparing", "open", "bound", "publishing", "complete", "waiting", "downloading",
+                   "ready", "cancelled", "expired", "failed"}
+INVITE_ACTIONS = {"recover_status", "prepare_canvas", "save_handle", "create_invitation", "identity", "sign",
+                  "verify", "seal", "open", "fetch", "upload", "register_voucher", "databases"}
+INVITE_REASONS = {"native_refusal", "mailbox_origin_unavailable", "mailbox_configuration", "mailbox_contract",
+                  "paid_account_required", "voucher_used", "cloud_payment_required", "publisher_permission_missing",
+                  "app_database_binding_mismatch", "native_transport", "people_command", "type_error",
+                  "local_state_error", "invalid_request", "permission_denied", "conflict", "busy", "no_cloud_account"}
+
+
+class BrowserOperation:
+    """One real Chrome session; private stdin/stdout never become CI logs."""
+    def __init__(self, root):
+        self.root = root
+        self.serial = 0
+        self.process = subprocess.Popen(
+            ["bun", str(Path(__file__).with_name("vectorplace_browser.mjs")), str(root)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        )
+
+    def __enter__(self):
+        return self
+
+    def action(self, action, **fields):
+        self.serial += 1
+        message = json.dumps({"id": self.serial, "action": action, **fields}).encode() + b"\n"
+        try:
+            self.process.stdin.write(message)
+            self.process.stdin.flush()
+            with selectors.DefaultSelector() as ready:
+                ready.register(self.process.stdout, selectors.EVENT_READ)
+                require(bool(ready.select(180)), "browser_" + action + "_deadline")
+            reply = decode_json(self.process.stdout.readline())
+        except (OSError, ValueError):
+            fail("browser_" + action + "_process")
+        if "error" in reply and action == "create":
+            print(json.dumps({"browserCreateFailure": reply.get("diagnostic") or {}}), flush=True)
+            if picture := reply.get("screenshot"):
+                summary(f"- Actual browser create: **failed**; redacted `{picture['file']}` SHA-256 `{picture['sha256']}`")
+        require(reply.get("id") == self.serial and "error" not in reply, "browser_" + action,
+                detail=reply.get("error") or "unexpected browser operation reply")
+        result = reply.get("result") or {}
+        if result.get("screenshot"):
+            picture = result["screenshot"]
+            summary(f"- Actual browser {action}: **pass**; redacted `{picture['file']}` SHA-256 `{picture['sha256']}`")
+        return result
+
+    def __exit__(self, *_):
+        try:
+            if self.process.poll() is None:
+                self.action("close")
+            self.process.stdin.close()
+            self.process.wait(timeout=15)
+        finally:
+            if self.process.poll() is None:
+                self.process.terminate()
+                try:
+                    self.process.wait(timeout=60)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+                    self.process.wait(timeout=5)
+            if not self.process.stdin.closed:
+                self.process.stdin.close()
+            self.process.stdout.close()
+            self.cleanup_browser()
+
+    def cleanup_browser(self):
+        # A hard-killed controller cannot run JS finally. Signal only the
+        # Chrome group bearing this exact fresh root's private profile path.
+        prefix = str(self.root / "vp-browser-")
+        def owned_groups():
+            result = subprocess.run(["ps", "-ww", "-x", "-o", "pid=,pgid=,command="],
+                                    capture_output=True, text=True, timeout=5)
+            require(result.returncode == 0, "browser_cleanup_observer")
+            groups = set()
+            for line in result.stdout.splitlines():
+                parts = line.strip().split(None, 2)
+                if len(parts) != 3:
+                    continue
+                try:
+                    arguments = shlex.split(parts[2])
+                except ValueError:
+                    continue
+                if any(value.startswith("--user-data-dir=" + prefix) for value in arguments):
+                    groups.add(int(parts[1]))
+            return groups
+        for group in owned_groups():
+            try:
+                os.killpg(group, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        deadline = time.monotonic() + 10
+        while owned_groups():
+            require(time.monotonic() < deadline, "browser_process_cleanup")
+            time.sleep(0.1)
+        for profile in self.root.glob("vp-browser-*"):
+            require(not profile.is_symlink() and profile.resolve().parent == self.root
+                    and profile.stat().st_uid == os.getuid(), "browser_profile_ownership")
+            shutil.rmtree(profile)
+
+
+@contextmanager
+def canvas_server(node, root, name, *, crash=False):
+    """Run the real managed VectorPlace server, including its People worker."""
+    log = root / f"{name}-vectorplace.log"
+    with log.open("wb") as output:
+        process = subprocess.Popen(
+            [str(apps_dir(node) / "bin" / APP), "serve", "--port", "0", "--no-open"],
+            env=launcher_env(node), stdin=subprocess.DEVNULL, stdout=output, stderr=output,
+            start_new_session=True,
+        )
+        try:
+            deadline = time.monotonic() + 45
+            address = None
+            while time.monotonic() < deadline and process.poll() is None:
+                match = re.search(r"VectorPlace listening at (http://127\.0\.0\.1:[0-9]+)",
+                                  log.read_text(encoding="utf-8", errors="replace")[:65536])
+                if match:
+                    address = match.group(1)
+                    break
+                time.sleep(0.5)
+            require(address is not None, "invitation_server_start",
+                    detail=f"The managed VectorPlace server did not become ready (exit={process.poll()}).")
+            yield address
+        finally:
+            # The launcher can supervise Bun. Signal this exact owned group so
+            # a crash kills the server too, while its detached worker sees EOF.
+            try:
+                os.killpg(process.pid, signal.SIGKILL if crash else signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                process.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait(timeout=5)
+            await_worker_state(node, present=False)
+
+
+def await_worker_state(node, *, present):
+    """Observe only the exact owned-home worker; never emit process arguments."""
+    deadline = time.monotonic() + 45
+    home = str(node.home)
+    while time.monotonic() < deadline:
+        result = subprocess.run(["ps", "-ww", "-x", "-o", "command="], capture_output=True,
+                                text=True, timeout=5)
+        require(result.returncode == 0, "invitation_worker_observer")
+        found = False
+        for line in result.stdout.splitlines():
+            try:
+                arguments = shlex.split(line)
+            except ValueError:
+                continue
+            if home in arguments and all(part in arguments for part in (
+                    "invitation", "process", "--watch", "--exit-on-stdin-close")):
+                found = True
+                break
+        if found == present:
+            return
+        time.sleep(0.25)
+    fail("invitation_worker_start" if present else "invitation_worker_shutdown",
+         "The exact owned-home People worker did not reach its expected lifecycle state.")
+
+
+def canvas_http(address, path, body=None):
+    payload = None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request(address + path, data=payload,
+                                     headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=90) as response:
+            raw = response.read(1024 * 1024)
+    except urllib.error.HTTPError as error:
+        # Error bodies and successful replies can contain invitation secrets.
+        fail("invitation_http", f"HTTP {error.code} on {path.split('?')[0]}")
+    return decode_json(raw)
+
+
+def await_invitation(address, operation, done):
+    deadline = time.monotonic() + SYNC_SECONDS
+    last_status = "unknown"
+    while time.monotonic() < deadline:
+        result = canvas_http(address, f"/api/invitations/status?operation={operation}")
+        last_status = result.get("status")
+        if done(result):
+            return result
+        if last_status in ("failed", "expired", "cancelled", "declined"):
+            # People supplies fixed UI text and closed diagnostic labels only.
+            # Never emit the full receipt, which can contain the invitation.
+            detail = {key: result[key] for key in ("status", "error", "diagnostic") if key in result}
+            fail("invitation_terminal", json.dumps(detail, sort_keys=True))
+        time.sleep(2)
+    fail("invitation_deadline", f"Invitation remained {last_status}")
+
+
+def invitation_flow(publisher, invitee, root, environment, browser):
+    """Exercise create/join/reload through VectorPlace's actual People-backed API."""
+    metadata = publisher.call("/api/version")
+    require("mailbox" in metadata.get("extensions", []), "mailbox_release_required",
+            detail="This operation needs a signed LastDB release with the generic mailbox extension.")
+    install_people(invitee, people_root())
+    install_vectorplace(invitee)
+    no_cloud_account(invitee)
+    with canvas_server(publisher, root, "invite-owner-create", crash=True) as owner_url:
+        active_before = canvas_http(owner_url, "/api/info")["info"]["database_id"]
+        try:
+            started = browser.action("create", url=owner_url, name="People invitation canvas")
+        except OperationError:
+            try:
+                state = canvas_http(owner_url, "/api/invitations")
+                safe = []
+                for operation in state.get("operations", [])[:4]:
+                    diagnostic = operation.get("diagnostic") or {}
+                    reason = diagnostic.get("reason")
+                    labels = {"phase": diagnostic.get("phase") if isinstance(diagnostic.get("phase"), str)
+                              and diagnostic["phase"] in INVITE_STATUSES else "unknown",
+                              "action": diagnostic.get("action") if isinstance(diagnostic.get("action"), str)
+                              and diagnostic["action"] in INVITE_ACTIONS else "unknown",
+                              "reason": reason if isinstance(reason, str) and (reason in INVITE_REASONS or
+                              re.fullmatch(r"mailbox_http_[1-5][0-9]{2}", reason)) else "unknown"}
+                    code = diagnostic.get("httpStatus")
+                    labels["httpStatus"] = code if type(code) is int and 0 <= code <= 599 else 0
+                    status = operation.get("status")
+                    safe.append({"status": status if isinstance(status, str) and status in INVITE_STATUSES else "unknown",
+                                 "hasError": bool(operation.get("error")), "diagnostic": labels,
+                                 "progress": {key: value is True for key, value in (operation.get("progress") or {}).items()
+                                              if key in ("requestUploaded", "recipientBound", "grantRecorded",
+                                                         "grantPublished", "responsePrepared", "attached")}})
+                print(json.dumps({"createBackendProgress": {"operations": safe,
+                                                          "hasWorkerError": bool(state.get("workerError"))}}), flush=True)
+            except (OperationError, OSError, ValueError):
+                print(json.dumps({"createBackendProgress": {"unavailable": True}}), flush=True)
+            raise
+        request_id = started.get("operationId")
+        require(isinstance(request_id, str), "invitation_create_handle")
+        prepared = await_invitation(owner_url, request_id, lambda value: isinstance(value.get("invitation"), str))
+        database = hex32_id(prepared.get("databaseId"), "invitation_database")
+        invitation = prepared["invitation"]
+        require(prepared.get("role") == "submit", "invitation_default_role")
+        require(any(item.get("id") == database and item.get("name") == "People invitation canvas"
+                    for item in canvas_http(owner_url, "/api/canvases").get("canvases", [])),
+                "invitation_friendly_canvas_name")
+        require(canvas_http(owner_url, "/api/info")["info"]["database_id"] == active_before,
+                "invitation_create_preserves_active_canvas")
+        sticky = vectorplace(publisher, "sticky", "--title", "People invitation proof", "--text",
+                             "Canvas content delivered through a People invitation", "--db", database, "--json")
+        copied = browser.action("copy")
+        require(copied.get("invitationSha256") == hashlib.sha256(invitation.encode()).hexdigest(),
+                "invitation_browser_copy_material")
+        summary(f"- Actual invitation transfer mode: `{copied.get('mode')}` (material digest matched).")
+        await_worker_state(publisher, present=True)
+    # The publisher worker is gone, so the real recipient must wait after Join.
+    browser.action("offline")
+    with canvas_server(invitee, root, "invite-recipient") as joiner_url:
+        browser.action("preview", url=joiner_url, name="Invited canvas")
+        require(not canvas_http(joiner_url, "/api/invitations").get("operations"),
+                "invitation_preview_does_not_join")
+        joined = browser.action("join")
+        join_id = joined.get("operationId")
+        require(isinstance(join_id, str), "invitation_join_handle")
+        require(canvas_http(joiner_url, "/api/invitations/status?operation=" + join_id).get("status") == "waiting",
+                "invitation_waits_for_publisher")
+        with canvas_server(publisher, root, "invite-owner-resume") as owner_url:
+            resumed = await_invitation(owner_url, request_id, lambda value: value.get("inviteId") == prepared.get("inviteId"))
+            require(resumed.get("databaseId") == database, "invitation_create_resume")
+            require(any(item.get("id") == database and item.get("name") == "People invitation canvas"
+                        for item in canvas_http(owner_url, "/api/canvases").get("canvases", [])),
+                    "invitation_friendly_name_resume")
+            received = await_invitation(joiner_url, join_id, lambda value: value.get("status") == "ready")
+            require(received.get("databaseId") == database, "invitation_join_database")
+            browser.action("ready")
+            selected = canvas_http(joiner_url, "/api/info")
+            require((selected.get("info") or {}).get("connection_state") == "ready", "invitation_canvas_ready")
+            require((selected.get("info") or {}).get("database_name") == "Invited canvas",
+                    "invitation_friendly_join_name")
+            until("invitation_canvas_data",
+                  lambda: any(item.get("element_title") == "People invitation proof"
+                              for item in canvas_http(joiner_url, "/api/elements").get("elements", [])), bool)
+            element = sticky["element"]
+            vectorplace(publisher, "update", "--tile", element["tile_key"], "--range", element["range_key"],
+                        "--title", "Updated through ordinary relay", "--db", database, "--json")
+            until("invitation_later_update",
+                  lambda: any(item.get("element_title") == "Updated through ordinary relay"
+                              for item in canvas_http(joiner_url, "/api/elements").get("elements", [])), bool)
+    with canvas_server(invitee, root, "invite-recipient-resume") as joiner_url:
+        resumed = canvas_http(joiner_url, "/api/invitations/status?operation=" + join_id)
+        require(resumed.get("status") == "ready" and resumed.get("databaseId") == database,
+                "invitation_join_resume")
+        browser.action("resume", url=joiner_url)
+        selected = canvas_http(joiner_url, "/api/info")
+        require((selected.get("info") or {}).get("database_name") == "Invited canvas",
+                "invitation_friendly_join_name_resume")
+    summary(f"### People invitations in VectorPlace on {environment.upper()}\n\n"
+            "- Managed publisher worker: **pass**\n"
+            "- Publisher SIGKILL stops its exact owned worker before restart: **pass**\n"
+            "- Prepare an invitation without contact exchange: **pass**\n"
+            "- Unpaid recipient joins through People: **pass**\n"
+            "- Exact canvas opens with verified initial data: **pass**\n"
+            "- Later publisher update reaches the recipient through ordinary sharing: **pass**\n"
+            "- Publisher and recipient server restart retain their operations: **pass**\n")
+
+def people_ci_helper(name):
+    # Load the shared helper from the exact reviewed People checkout, not a
+    # similarly named module elsewhere in the private operation's PYTHONPATH.
+    path = people_root() / "ci/lib" / f"{name}.py"
+    require(path.is_file(), "people_ci_helper_missing")
+    spec = importlib.util.spec_from_file_location(f"vectorplace_{name}", path)
+    require(spec is not None and spec.loader is not None, "people_ci_helper_missing")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def main():
+    require_ci()
+    cloud = people_ci_helper("people_app_environment")
+    environment = cloud.app_environment()
+    provisioned_publisher = people_ci_helper("people_paid_publisher").provisioned_publisher
+    os.environ.setdefault("PEOPLE_DIRECT_DAEMON_LOG", "daemon.log")
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bin-dir", type=Path, required=True)
+    parser.add_argument("--version", required=True)
+    args = parser.parse_args()
+    programs = Programs(args.bin_dir.resolve(strict=True), args.version, dict(os.environ))
+    temp_root = os.environ.get("RUNNER_TEMP") or "/tmp"
+    if len(temp_root.encode()) > 45:
+        temp_root = "/tmp"
+    with tempfile.TemporaryDirectory(prefix="vp-invite-", dir=temp_root) as temporary:
+        root = Path(temporary).resolve()
+        (root / "apps").mkdir(mode=0o700)
+        os.environ["LASTDB_APPS_ROOT"] = str(root / "apps")
+        publisher = local_node(programs, root, "publisher")
+        invitee = local_node(programs, root, "invitee")
+        with running(publisher, remove_saved=True):
+            require("mailbox" in publisher.call("/api/version").get("extensions", []),
+                    "mailbox_release_required")
+            cloud.connect_publisher(programs, publisher)
+            with provisioned_publisher(publisher.account):
+                install_people(publisher, people_root())
+                people_ci_helper("people_paid_target").prove_paid_target_boundary(publisher)
+                install_vectorplace(publisher)
+                with running(invitee):
+                    with BrowserOperation(root) as browser:
+                        invitation_flow(publisher, invitee, root, environment, browser)
+    report("Managed app servers and generated daemons stopped; temporary homes removed.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except OperationError as error:
+        print(json.dumps(failure(error)), flush=True)
+        raise SystemExit(1) from None

@@ -17,6 +17,8 @@ name: ci-required
 # not build LastDB; only reference_relay, a harness the release bundle does not
 # ship, is compiled from the LastDB source at the commit the release names.
 # The final job `ci-required` is the protected status name. Keep it verbatim.
+# The private ExeMem mailbox-invite-proof operation separately exercises the
+# actual paid DEV mailbox path before invitation changes merge or release.
 
 on:
   pull_request:
@@ -58,7 +60,9 @@ jobs:
       - name: Probe launcher command
         run: ./bin/vectorplace --version
       - name: Org-share recipe syntax
-        run: python3 -m py_compile ci/vectorplace_org_share.py
+        run: python3 -m py_compile ci/vectorplace_org_share.py ci/vectorplace_people_invites.py
+      - name: Browser operation syntax
+        run: bun build --target=bun --outdir "${RUNNER_TEMP}/vp-ci-browser" ci/vectorplace_browser.mjs
 
   org-share:
     name: Org sharing on LastDB ${{ matrix.lastdb }}
@@ -170,12 +174,12 @@ jobs:
           cp -f target/release/reference_relay "$LASTDB_BIN/reference_relay"
           chmod 755 "$LASTDB_BIN/reference_relay"
           test -x "$LASTDB_BIN/reference_relay"
-      - name: Check out People 1.0.19 (macOS Seatbelt app_bind + loopback reference_relay helpers)
+      - name: Check out People with durable invitation operations
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: EdgeVector/people
-          # People 1.0.19 on main (5ccecbd7c). Must stay >=1.0.19 for macOS Seatbelt app_bind + reference_relay ci/lib helpers.
-          ref: 5ccecbd7cab89e038cb1970ea3cb950566ef417f
+          # Accepted People 1.1.0 source, matching the people-client dependency.
+          ref: effc67ab296dabc35c64159d63a26aff6272f035
           path: people-source
           persist-credentials: false
       - name: Verify People release version
@@ -185,13 +189,13 @@ jobs:
           python3 - <<'PY' "$version"
           import sys
           parts = tuple(int(p) for p in sys.argv[1].split(".")[:3])
-          if parts < (1, 0, 19):
-              raise SystemExit(f"People {sys.argv[1]} is below required 1.0.19")
+          if parts < (1, 1, 0):
+              raise SystemExit(f"People {sys.argv[1]} is below required 1.1.0")
           print(f"People release {sys.argv[1]} OK")
           PY
           test -x people-source/src/people
           printf 'PEOPLE_SOURCE=%s/people-source\n' "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
-          printf 'People release: `%s` @ `5ccecbd7cab89e038cb1970ea3cb950566ef417f`\n' "$version" >> "$GITHUB_STEP_SUMMARY"
+          printf 'People release: `%s` @ `%s`\n' "$version" "$(git -C people-source rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
       - name: Run VectorPlace Org sharing on loopback reference_relay
         env:
           PYTHONPATH: ${{ github.workspace }}/people-source/ci:${{ github.workspace }}/people-source/ci/lib

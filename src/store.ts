@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -24,6 +24,7 @@ import {
   type WriteItem,
 } from '@lastdb/app-sdk';
 import manifest from '../lastdb-app.json';
+import { writePrivateJson } from './local-state.ts';
 import { updateBlockPrimitives } from './blocks.ts';
 import {
   APP_ID,
@@ -250,6 +251,15 @@ function defaultMay(): DatabasesMay {
   };
 }
 
+function isCanvasSchema(schema: { name?: unknown; schema_name?: unknown; owner_app_id?: unknown }): boolean {
+  const name = String(schema.name ?? schema.schema_name ?? '');
+  if (schema.owner_app_id !== undefined && schema.owner_app_id !== null) {
+    return schema.owner_app_id === APP_ID && (name === 'Element' || name === ELEMENT_SCHEMA);
+  }
+  // Older metadata can use a canonical name, but a bare name proves no owner.
+  return name === ELEMENT_SCHEMA;
+}
+
 export class VectorPlaceStore {
   private db!: LastDbClient<string | undefined>;
   private rawTransport!: Transport;
@@ -417,6 +427,42 @@ export class VectorPlaceStore {
     };
   }
 
+  getRuntimePaths(): { home: string; appData: string } {
+    const home = process.env.LASTDB_HOME;
+    if (!home) throw new Error('People invitations need a LastDB launcher that supplies the selected home.');
+    return { home, appData: this.appDataDir };
+  }
+
+  private canvasLabelPaths(databaseId: string): string[] {
+    if (!/^[0-9a-f]{64}$/.test(databaseId) || !this.userHash) throw new Error('Canvas identity is unavailable.');
+    const path = (scope: string) => join(this.appDataDir, 'canvas-labels',
+      createHash('sha256').update(scope).digest('hex'), `${databaseId}.json`);
+    const identity = path(`identity:${this.userHash}`);
+    // Current launchers identify the selected home. Older runtimes can still
+    // keep local-only labels by identity; read that file after an upgrade too.
+    const home = process.env.LASTDB_HOME;
+    return home ? [path(`home:${home}`), identity] : [identity];
+  }
+
+  private canvasLabel(databaseId: string, fallback: string): string {
+    let paths: string[];
+    try { paths = this.canvasLabelPaths(databaseId); } catch { return fallback; }
+    for (const path of paths) {
+      try {
+        const value = JSON.parse(readFileSync(path, 'utf8'));
+        if (typeof value.name === 'string' && value.name.trim() && value.name.length <= 128) return value.name;
+      } catch { /* Older canvases use their native name until a local label is saved. */ }
+    }
+    return fallback;
+  }
+
+  rememberCanvasName(databaseId: string, name: string): void {
+    const label = name.trim();
+    if (!label || label.length > 128) throw new Error('Use a canvas name of 1 to 128 characters.');
+    if (this.canvasLabel(databaseId, '') !== label) writePrivateJson(this.canvasLabelPaths(databaseId)[0]!, { name: label });
+    if (this.databaseId === databaseId) this.databaseName = label;
+  }
+
   private defaultLabelForRole(): string {
     switch (this.role) {
       case 'owner':
@@ -463,7 +509,8 @@ export class VectorPlaceStore {
 
       if (matched) {
         this.databaseId = String(matched.id ?? matched.databaseId ?? this.databaseSelector ?? 'personal');
-        this.databaseName = String(matched.name ?? (matched.default ? 'Personal' : this.databaseId.slice(0, 12)));
+        this.databaseName = this.canvasLabel(this.databaseId,
+          String(matched.name ?? (matched.default ? 'Personal' : this.databaseId.slice(0, 12))));
         this.may = matched.may ?? defaultMay();
         this.role = this.roleFromDatabaseItem(matched);
       }
@@ -481,10 +528,7 @@ export class VectorPlaceStore {
         action: 'schemas',
         ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
       });
-      const hasElement = (list.schemas ?? []).some((s) => {
-        const name = String(s.name ?? s.schema_name ?? '');
-        return name === ELEMENT_SCHEMA || name === 'Element';
-      });
+      const hasElement = (list.schemas ?? []).some(isCanvasSchema);
       if (hasElement) return true;
 
       if (!this.may.grant) {
@@ -493,36 +537,40 @@ export class VectorPlaceStore {
         return false;
       }
 
-      const schemaDef = manifest.schemas[0];
-      const fieldEntries = Object.entries(schemaDef.fields);
-      const declarePayload = {
-        name: schemaDef.name,
-        descriptive_name: schemaDef.name,
-        purpose_statement: schemaDef.purpose_statement,
-        schema_type: schemaDef.schema_type,
-        record_keys: schemaDef.record_keys,
-        fields: fieldEntries.map(([name]) => name),
-        field_types: Object.fromEntries(fieldEntries.map(([name, def]) => [name, def.type])),
-        field_descriptions: Object.fromEntries(fieldEntries.map(([name, def]) => [name, def.description])),
-        field_classifications: {},
-        field_data_classifications: Object.fromEntries(
-          fieldEntries.map(([name]) => [name, { sensitivity_level: 0, data_domain: 'general' }]),
-        ),
-        field_versions: Object.fromEntries(fieldEntries.map(([name]) => [name, 1])),
-      };
-
-      await this.db.databases({
-        action: 'declare_schema',
-        app_id: APP_ID,
-        ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
-        schema: declarePayload,
-      });
+      await this.declareCanvasSchema(this.databaseSelector);
       return true;
     } catch (err) {
       // Schema may already exist or owner may prepare via `lastdb --db ... app prepare`.
       this.lastError = err instanceof Error ? err.message : String(err);
       return false;
     }
+  }
+
+  private async declareCanvasSchema(database?: string): Promise<void> {
+    const schemaDef = manifest.schemas[0];
+    const fieldEntries = Object.entries(schemaDef.fields);
+    const declarePayload = {
+      name: schemaDef.name,
+      descriptive_name: schemaDef.name,
+      purpose_statement: schemaDef.purpose_statement,
+      schema_type: schemaDef.schema_type,
+      record_keys: schemaDef.record_keys,
+      fields: fieldEntries.map(([name]) => name),
+      field_types: Object.fromEntries(fieldEntries.map(([name, def]) => [name, def.type])),
+      field_descriptions: Object.fromEntries(fieldEntries.map(([name, def]) => [name, def.description])),
+      field_classifications: {},
+      field_data_classifications: Object.fromEntries(
+        fieldEntries.map(([name]) => [name, { sensitivity_level: 0, data_domain: 'general' }]),
+      ),
+      field_versions: Object.fromEntries(fieldEntries.map(([name]) => [name, 1])),
+    };
+
+    await this.db.databases({
+      action: 'declare_schema',
+      app_id: APP_ID,
+      ...(database ? { database } : {}),
+      schema: declarePayload,
+    });
   }
 
   private async fetchChanges(options: {
@@ -1837,7 +1885,7 @@ export class VectorPlaceStore {
     const canvases: CanvasSummary[] = (reply.databases ?? []).map((item) => {
       const isDefault = Boolean(item.default);
       const id = String(item.id ?? item.databaseId ?? (isDefault ? 'personal' : ''));
-      const name = String(item.name ?? (isDefault ? 'Personal' : id.slice(0, 12)));
+      const name = this.canvasLabel(id, String(item.name ?? (isDefault ? 'Personal' : id.slice(0, 12))));
       return {
         id,
         name,
@@ -1898,28 +1946,47 @@ export class VectorPlaceStore {
     };
   }
 
-  async createCanvas(name: string): Promise<{
+  async createCanvas(name: string, requestId = randomUUID()): Promise<{
     database: DatabasesListItem;
     info: NodeInfo;
     elements: CanvasElement[];
     pending: PendingProposal[];
   }> {
-    const cleanName = String(name ?? '').trim();
-    if (!cleanName) {
-      throw new Error('Canvas name is required.');
-    }
-    const reply = await this.db.databases(
-      { action: 'create', name: cleanName },
-      { idempotencyKey: randomUUID() },
-    );
-    const createdId = String(reply.database.id ?? reply.database.databaseId ?? cleanName);
+    const database = await this.createCanvasDatabase(name, requestId);
+    const createdId = String(database.id ?? database.databaseId);
     const switched = await this.selectCanvas(createdId);
     return {
-      database: reply.database,
+      database,
       info: switched.info,
       elements: switched.elements,
       pending: switched.pending,
     };
+  }
+
+  private async createCanvasDatabase(name: string, requestId: string): Promise<DatabasesListItem> {
+    const cleanName = String(name ?? '').trim();
+    if (!cleanName) {
+      throw new Error('Canvas name is required.');
+    }
+    if (cleanName.length > 128) throw new Error('Use a canvas name of at most 128 characters.');
+    const reply = await this.db.databases(
+      { action: 'create', name: `canvas-${requestId}` },
+      { idempotencyKey: requestId },
+    );
+    this.rememberCanvasName(String(reply.database.id ?? reply.database.databaseId), cleanName);
+    return reply.database;
+  }
+
+  /** Background invite recovery must never switch the canvas being edited. */
+  async createInvitationCanvas(name: string, requestId: string): Promise<DatabasesListItem> {
+    const database = await this.createCanvasDatabase(name, requestId);
+    const databaseId = String(database.id ?? database.databaseId ?? '');
+    if (!databaseId) throw new Error('The new canvas has no database id.');
+    const schemas = await this.db.databases({ action: 'schemas', database: databaseId });
+    if (!(schemas.schemas ?? []).some(isCanvasSchema)) {
+      await this.declareCanvasSchema(databaseId);
+    }
+    return database;
   }
 
   async acceptCanvasLink(
@@ -1936,15 +2003,16 @@ export class VectorPlaceStore {
       throw new Error('Share link token is required.');
     }
     const cleanName = typeof name === 'string' && name.trim().length > 0 ? name.trim() : undefined;
+    if (cleanName && cleanName.length > 128) throw new Error('Use a canvas name of at most 128 characters.');
     const reply = await this.db.databases({
       action: 'accept',
       link: cleanLink,
-      ...(cleanName ? { name: cleanName } : {}),
     });
     const acceptedId = String(reply.database.id ?? reply.database.databaseId ?? cleanName ?? '');
     if (!acceptedId) {
       throw new Error('Accepted canvas reply did not include a database id.');
     }
+    if (cleanName) this.rememberCanvasName(acceptedId, cleanName);
     const switched = await this.selectCanvas(acceptedId);
     return {
       database: reply.database,

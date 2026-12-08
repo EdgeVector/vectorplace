@@ -41,7 +41,7 @@ from support import OperationError, decode_json, failure, require, running, summ
 ROOT = Path(__file__).resolve().parents[1]
 APP = "vectorplace"
 RECEIPT = "lastdb-app-install.json"
-MIN_PEOPLE = (1, 0, 17)
+MIN_PEOPLE = (1, 1, 0)
 SYNC_SECONDS = 150
 
 
@@ -69,7 +69,7 @@ def people_root():
 def people_version(source):
     version = json.loads((source / "lastdb-app.json").read_text(encoding="utf-8"))["version"]
     require(version_tuple(version) >= MIN_PEOPLE, "people_version_too_old",
-            detail=f"People {version} is below required 1.0.17")
+            detail=f"People {version} is below required 1.1.0")
     return version
 
 
@@ -181,7 +181,7 @@ def install_people(node, source):
             detail=f"people_app.ROOT={people_app.ROOT} PEOPLE_SOURCE={source}")
     people_app.prepare_launcher(node)
     version = people_version(source)
-    report(f"Installed People {version} from release source (required >=1.0.17).")
+    report(f"Installed People {version} from release source (required >=1.1.0).")
     return version
 
 
@@ -197,7 +197,9 @@ def launcher_env(node):
     env = dict(node.programs.environment)
     env["LASTDB_APPS_ROOT"] = str(apps_dir(node))
     env["LASTDB_HOME"] = str(node.home)
+    env["PATH"] = os.pathsep.join((str(node.programs.directory), str(apps_dir(node) / "bin"), env.get("PATH", "")))
     return env
+
 
 
 def people(node, *arguments, stdin=None):
@@ -575,7 +577,7 @@ def main():
             connect(programs, publisher)
             with running(writer), running(reader):
                 share(programs, root, publisher, writer, reader)
-    report("All three generated daemons stopped cleanly and temporary homes were removed.")
+    report("All generated daemons and managed app servers stopped cleanly and temporary homes were removed.")
 
 
 if __name__ == "__main__":

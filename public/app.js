@@ -626,6 +626,7 @@ function isTelemetryOnlyCardUpdate(prevItem, nextItem) {
   if ((prevMeta.status ?? 'healthy') !== (nextMeta.status ?? 'healthy')) return false;
   if ((prevMeta.color ?? '') !== (nextMeta.color ?? '')) return false;
   if ((prevMeta.node_id ?? '') !== (nextMeta.node_id ?? '')) return false;
+  if ((prevMeta.url ?? '') !== (nextMeta.url ?? '')) return false;
   if (prevItem.bounds_left !== nextItem.bounds_left) return false;
   if (prevItem.bounds_top !== nextItem.bounds_top) return false;
   if (prevItem.bounds_width !== nextItem.bounds_width) return false;

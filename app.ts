@@ -18,6 +18,7 @@ import {
   type CardStatus,
 } from './src/model.ts';
 import { startServer } from './src/server.ts';
+import { VectorPlaceInvitations } from './src/invitations.ts';
 import {
   VectorPlaceStore,
   type BlockPatch,
@@ -156,14 +157,14 @@ Available stamps: ${STAMP_PRESETS.map((s) => s.id).join(', ')}
 
 function startServerWithFallback(
   store: VectorPlaceStore,
-  options: { host: string; port: number; explicitPort: boolean },
+  options: { host: string; port: number; explicitPort: boolean; invitations?: VectorPlaceInvitations },
 ) {
   const maxTries = options.explicitPort ? 1 : 20;
   let lastErr: unknown;
   for (let offset = 0; offset < maxTries; offset++) {
     const candidate = options.port + offset;
     try {
-      return startServer(store, { host: options.host, port: candidate });
+      return startServer(store, { host: options.host, port: candidate, invitations: options.invitations });
     } catch (err) {
       lastErr = err;
       const msg = err instanceof Error ? err.message : String(err);
@@ -255,7 +256,11 @@ if (command === 'serve') {
     pollIntervalMs: numFlag(flags, 'poll-ms', 700),
   });
   await store.init();
-  const server = startServerWithFallback(store, { host, port, explicitPort });
+  let invitations: VectorPlaceInvitations | undefined;
+  try { invitations = new VectorPlaceInvitations(store); }
+  catch { console.warn('People invitations need the current LastDB launcher and People 1.1.0. Local canvases and older links remain available.'); }
+  const server = startServerWithFallback(store, { host, port, explicitPort, invitations });
+  invitations?.start();
   const info = store.getInfo();
   const url = `http://${server.hostname}:${server.port}`;
   console.log(
@@ -268,12 +273,14 @@ if (command === 'serve') {
   }
 
   const shutdown = () => {
+    invitations?.stop();
     store.stopPolling();
     server.stop(true);
     process.exit(0);
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
+  process.on('SIGHUP', shutdown);
 } else if (command === 'status') {
   const store = new VectorPlaceStore({
     database: strFlag(flags, 'db'),
