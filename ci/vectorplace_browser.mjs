@@ -23,13 +23,14 @@ const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 const pages = new Map();
 let socket;
 let serial = 0;
-let closed = false;
+let stopPromise;
+let invitationForJoin;
 const calls = new Map();
 const failures = new Set(['cdp_timeout', 'cdp_refused', 'cdp_closed', 'browser_start', 'browser_connect',
   'browser_script', 'browser_button', 'browser_origin', 'browser_page_ready', 'browser_modal',
   'browser_create_progress', 'browser_copy_fallback', 'browser_copy_result', 'browser_offline_error',
   'browser_invitation_preview', 'browser_waiting', 'browser_resume_operation', 'browser_canvas_ready',
-  'browser_action', 'browser_cleanup']);
+  'browser_action', 'browser_cleanup', 'browser_redaction', 'browser_clipboard', 'browser_invitation_missing']);
 
 async function command(method, params = {}, sessionId) {
   if (socket.readyState !== WebSocket.OPEN) throw new Error('cdp_closed');
@@ -115,8 +116,9 @@ async function open(name, url) {
 async function picture(page, name) {
   // The rule covers newly rendered fields too, so polling cannot reveal a
   // token between redaction and capture. No raw form value is saved to disk.
-  await evaluate(page, `(()=>{const s=document.createElement('style');s.id='ci-secret-redaction';s.textContent='textarea{visibility:hidden!important}';document.head.appendChild(s)})()`);
+  await evaluate(page, `(()=>{const s=document.createElement('style');s.id='ci-secret-redaction';s.textContent='textarea,#share-link-box{visibility:hidden!important}';document.head.appendChild(s)})()`);
   try {
+    if (!await evaluate(page, `[...document.querySelectorAll('textarea,#share-link-box')].every(e=>getComputedStyle(e).visibility==='hidden')`)) throw new Error('browser_redaction');
     const { data } = await command('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false }, page);
     const bytes = Buffer.from(data, 'base64');
     const path = join(pictures, `${name}.png`);
@@ -127,26 +129,33 @@ async function picture(page, name) {
   }
 }
 
-async function stop() {
-  if (closed) return;
-  closed = true;
-  for (const page of pages.values()) {
+function stop() {
+  if (stopPromise) return stopPromise;
+  stopPromise = (async () => {
     try {
-      await command('Page.bringToFront', {}, page);
-      await evaluate(page, `navigator.clipboard?.writeText('').catch(()=>{})`);
-    } catch { /* The owned server may be gone. */ }
-  }
-  socket?.close();
-  try { process.kill(-chrome.pid, 'SIGTERM'); } catch { /* Already exited. */ }
-  const deadline = Date.now() + 5000;
-  while (chrome.exitCode === null && chrome.signalCode === null && Date.now() < deadline) await delay(50);
-  if (chrome.exitCode === null && chrome.signalCode === null) {
-    try { process.kill(-chrome.pid, 'SIGKILL'); } catch { /* Already exited. */ }
-    const killed = Date.now() + 5000;
-    while (chrome.exitCode === null && chrome.signalCode === null && Date.now() < killed) await delay(50);
-    if (chrome.exitCode === null && chrome.signalCode === null) throw new Error('browser_cleanup');
-  }
-  rmSync(profile, { recursive: true, force: true });
+      for (const page of pages.values()) {
+        try {
+          await command('Page.bringToFront', {}, page);
+          await evaluate(page, `navigator.clipboard?.writeText('').catch(()=>{})`);
+        } catch { /* The owned server may be gone. */ }
+      }
+    } finally {
+      invitationForJoin = undefined;
+      socket?.close();
+      try {
+        try { process.kill(-chrome.pid, 'SIGTERM'); } catch { /* Already exited. */ }
+        const deadline = Date.now() + 5000;
+        while (chrome.exitCode === null && chrome.signalCode === null && Date.now() < deadline) await delay(50);
+        if (chrome.exitCode === null && chrome.signalCode === null) {
+          try { process.kill(-chrome.pid, 'SIGKILL'); } catch { /* Already exited. */ }
+          const killed = Date.now() + 5000;
+          while (chrome.exitCode === null && chrome.signalCode === null && Date.now() < killed) await delay(50);
+          if (chrome.exitCode === null && chrome.signalCode === null) throw new Error('browser_cleanup');
+        }
+      } finally { rmSync(profile, { recursive: true, force: true }); }
+    }
+  })();
+  return stopPromise;
 }
 
 async function action(input) {
@@ -164,9 +173,20 @@ async function action(input) {
   if (input.action === 'copy') {
     const page = pages.get('publisher');
     await wait(page, `document.querySelector('textarea[aria-label="People invitation"]')?.readOnly && document.querySelector('textarea[aria-label="People invitation"]').value.startsWith('people-invite-v1.')`, 'browser_copy_fallback');
+    await evaluate(page, `globalThis.__ciCopyToasts=new WeakSet(document.querySelectorAll('#toasts .toast'))`);
     await click(page, '#invitation-operations .invitation-operation button');
-    await wait(page, `[...document.querySelectorAll('#toasts .toast')].some(e=>e.textContent.includes('Invitation copied')||e.textContent.includes('Select and copy'))`, 'browser_copy_result');
-    return { screenshot: await picture(page, 'publisher-invite-copy-fallback') };
+    await wait(page, `[...document.querySelectorAll('#toasts .toast')].some(e=>!globalThis.__ciCopyToasts.has(e)&&(e.textContent.includes('Invitation copied')||e.textContent.includes('Select and copy')))`, 'browser_copy_result');
+    const copied = await evaluate(page, `[...document.querySelectorAll('#toasts .toast')].some(e=>!globalThis.__ciCopyToasts.has(e)&&e.textContent.includes('Invitation copied'))`);
+    const displayed = await evaluate(page, `document.querySelector('textarea[aria-label="People invitation"]').value`);
+    if (copied) {
+      const origin = await evaluate(page, 'location.origin');
+      await command('Browser.grantPermissions', { origin, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
+      invitationForJoin = await evaluate(page, 'navigator.clipboard.readText()');
+      if (invitationForJoin !== displayed) throw new Error('browser_clipboard');
+    } else invitationForJoin = displayed;
+    await evaluate(page, 'delete globalThis.__ciCopyToasts');
+    return { mode: copied ? 'clipboard' : 'manual_fallback', invitationSha256: createHash('sha256').update(invitationForJoin).digest('hex'),
+      screenshot: await picture(page, 'publisher-invite-copy-fallback') };
   }
   if (input.action === 'offline') {
     const page = pages.get('publisher');
@@ -176,7 +196,8 @@ async function action(input) {
   if (input.action === 'preview') {
     const page = await open('recipient', input.url);
     await click(page, '#canvas-tab-list');
-    await fill(page, '#canvas-join-link', input.invitation);
+    if (!invitationForJoin) throw new Error('browser_invitation_missing');
+    await fill(page, '#canvas-join-link', invitationForJoin);
     await fill(page, '#canvas-join-name', input.name);
     await wait(page, `!document.querySelector('#canvas-join-btn').disabled && ['Invitation and access expire','Publisher:','Can propose'].every(t=>document.querySelector('#canvas-invitation-preview').textContent.includes(t))`, 'browser_invitation_preview');
     return { screenshot: await picture(page, 'recipient-preview') };

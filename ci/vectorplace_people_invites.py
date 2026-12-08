@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
+import hashlib
 import importlib.util
 import json
 import os
@@ -18,6 +19,7 @@ import re
 import selectors
 import shlex
 import signal
+import shutil
 import subprocess
 import tempfile
 import time
@@ -36,6 +38,7 @@ from vectorplace_org_share import (
 class BrowserOperation:
     """One real Chrome session; private stdin/stdout never become CI logs."""
     def __init__(self, root):
+        self.root = root
         self.serial = 0
         self.process = subprocess.Popen(
             ["bun", str(Path(__file__).with_name("vectorplace_browser.mjs")), str(root)],
@@ -74,8 +77,49 @@ class BrowserOperation:
         finally:
             if self.process.poll() is None:
                 self.process.terminate()
-                self.process.wait(timeout=15)
+                try:
+                    self.process.wait(timeout=60)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+                    self.process.wait(timeout=5)
+            if not self.process.stdin.closed:
+                self.process.stdin.close()
             self.process.stdout.close()
+            self.cleanup_browser()
+
+    def cleanup_browser(self):
+        # A hard-killed controller cannot run JS finally. Signal only the
+        # Chrome group bearing this exact fresh root's private profile path.
+        prefix = str(self.root / "vp-browser-")
+        def owned_groups():
+            result = subprocess.run(["ps", "-ww", "-x", "-o", "pid=,pgid=,command="],
+                                    capture_output=True, text=True, timeout=5)
+            require(result.returncode == 0, "browser_cleanup_observer")
+            groups = set()
+            for line in result.stdout.splitlines():
+                parts = line.strip().split(None, 2)
+                if len(parts) != 3:
+                    continue
+                try:
+                    arguments = shlex.split(parts[2])
+                except ValueError:
+                    continue
+                if any(value.startswith("--user-data-dir=" + prefix) for value in arguments):
+                    groups.add(int(parts[1]))
+            return groups
+        for group in owned_groups():
+            try:
+                os.killpg(group, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        deadline = time.monotonic() + 10
+        while owned_groups():
+            require(time.monotonic() < deadline, "browser_process_cleanup")
+            time.sleep(0.1)
+        for profile in self.root.glob("vp-browser-*"):
+            require(not profile.is_symlink() and profile.resolve().parent == self.root
+                    and profile.stat().st_uid == os.getuid(), "browser_profile_ownership")
+            shutil.rmtree(profile)
 
 
 @contextmanager
@@ -193,14 +237,17 @@ def invitation_flow(publisher, invitee, root, environment, browser):
                 "invitation_friendly_canvas_name")
         require(canvas_http(owner_url, "/api/info")["info"]["database_id"] == active_before,
                 "invitation_create_preserves_active_canvas")
-        vectorplace(publisher, "sticky", "--title", "People invitation proof", "--text",
-                    "Canvas content delivered through a People invitation", "--db", database, "--json")
-        browser.action("copy")
+        sticky = vectorplace(publisher, "sticky", "--title", "People invitation proof", "--text",
+                             "Canvas content delivered through a People invitation", "--db", database, "--json")
+        copied = browser.action("copy")
+        require(copied.get("invitationSha256") == hashlib.sha256(invitation.encode()).hexdigest(),
+                "invitation_browser_copy_material")
+        summary(f"- Actual invitation transfer mode: `{copied.get('mode')}` (material digest matched).")
         await_worker_state(publisher, present=True)
     # The publisher worker is gone, so the real recipient must wait after Join.
     browser.action("offline")
     with canvas_server(invitee, root, "invite-recipient") as joiner_url:
-        browser.action("preview", url=joiner_url, invitation=invitation, name="Invited canvas")
+        browser.action("preview", url=joiner_url, name="Invited canvas")
         require(not canvas_http(joiner_url, "/api/invitations").get("operations"),
                 "invitation_preview_does_not_join")
         joined = browser.action("join")
@@ -224,6 +271,12 @@ def invitation_flow(publisher, invitee, root, environment, browser):
             until("invitation_canvas_data",
                   lambda: any(item.get("element_title") == "People invitation proof"
                               for item in canvas_http(joiner_url, "/api/elements").get("elements", [])), bool)
+            element = sticky["element"]
+            vectorplace(publisher, "update", "--tile", element["tile_key"], "--range", element["range_key"],
+                        "--title", "Updated through ordinary relay", "--db", database, "--json")
+            until("invitation_later_update",
+                  lambda: any(item.get("element_title") == "Updated through ordinary relay"
+                              for item in canvas_http(joiner_url, "/api/elements").get("elements", [])), bool)
     with canvas_server(invitee, root, "invite-recipient-resume") as joiner_url:
         resumed = canvas_http(joiner_url, "/api/invitations/status?operation=" + join_id)
         require(resumed.get("status") == "ready" and resumed.get("databaseId") == database,
@@ -238,6 +291,7 @@ def invitation_flow(publisher, invitee, root, environment, browser):
             "- Prepare an invitation without contact exchange: **pass**\n"
             "- Unpaid recipient joins through People: **pass**\n"
             "- Exact canvas opens with verified initial data: **pass**\n"
+            "- Later publisher update reaches the recipient through ordinary sharing: **pass**\n"
             "- Publisher and recipient server restart retain their operations: **pass**\n")
 
 def people_ci_helper(name):
