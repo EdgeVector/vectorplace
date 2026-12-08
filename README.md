@@ -27,11 +27,12 @@ Running `vectorplace` with no arguments starts a local server (auto-picking an o
 
 ## Invite someone
 
-Open **Canvases & Join**, name your canvas, and choose **Create & copy invite**.
+Open **Share → Canvases & Join**, name your canvas, and choose **Create & copy invite**.
 Canvas titles can contain spaces and Unicode; local titles survive a restart.
 Send the People invitation to the person joining. They paste it into their own
 VectorPlace window, review the publisher identity, access and expiry, and press
-**Join**. Existing canvases have **Invite someone**.
+**Join Canvas**. For the current canvas, open **Share → Invites & Access** and
+choose **Copy new invite**.
 The default access allows proposals and edits to the recipient's own items;
 the access selector also offers viewing or editing any item.
 The displayed expiry is the fixed end of both the invitation and its access.
