@@ -110,6 +110,14 @@ function countItemsInFrame(frame, allItems, isFrame) {
   return count;
 }
 
+function isTilesOverlayActive(ctx) {
+  return Boolean(
+    ctx.isTilesOverlayActive
+      ? ctx.isTilesOverlayActive()
+      : document.body.classList.contains('tiles-overlay') || document.body.dataset.lens === 'tiles',
+  );
+}
+
 function buildBuiltinPrismCommands(ctx) {
   const clickEl = (selector) => {
     const el = document.querySelector(selector);
@@ -151,11 +159,12 @@ function buildBuiltinPrismCommands(ctx) {
     },
     {
       id: 'lens-tiles',
-      title: 'Switch Lens: Tiles',
-      subtitle: 'Overlay LastDB HashRange spatial tile boundaries (t:col:row)',
-      keywords: 'lens view tiles grid hashrange lastdb partitions',
+      title: isTilesOverlayActive(ctx) ? 'Hide Spatial Tiles Overlay' : 'Show Spatial Tiles Overlay',
+      subtitle: 'Toggle LastDB HashRange spatial tile boundaries (t:col:row)',
+      keywords: 'lens view tiles grid overlay hashrange lastdb partitions',
       icon: '#',
-      run: () => (ctx.setLens ? ctx.setLens('tiles') : clickEl('#lens-switcher [data-lens="tiles"]')),
+      shortcut: 'G',
+      run: () => (ctx.toggleTilesOverlay ? ctx.toggleTilesOverlay() : clickEl('#btn-toggle-tiles')),
     },
     {
       id: 'theme',
@@ -273,7 +282,16 @@ export function createCommandPalette(ctx) {
       }
     }
 
-    frames.sort((a, b) => (b.item.created_ms ?? 0) - (a.item.created_ms ?? 0));
+    frames.sort((a, b) => {
+      const aLabel = String(elementPrimaryLabel(a.item, a.meta));
+      const bLabel = String(elementPrimaryLabel(b.item, b.meta));
+      const cmp = aLabel.localeCompare(bLabel, undefined, {
+        numeric: true,
+        sensitivity: 'base',
+      });
+      if (cmp !== 0) return cmp;
+      return (a.item.created_ms ?? 0) - (b.item.created_ms ?? 0);
+    });
     pins.sort((a, b) => {
       const aRes = isPinResolved(a.meta) ? 1 : 0;
       const bRes = isPinResolved(b.meta) ? 1 : 0;
@@ -289,25 +307,29 @@ export function createCommandPalette(ctx) {
     });
 
     const sections = [];
+    const showTiles = isTilesOverlayActive(ctx);
 
     if (frames.length > 0) {
       const shownFrames = tokens.length === 0 ? frames.slice(0, 6) : frames.slice(0, 16);
       sections.push({
         label: `Frames (${frames.length})`,
-        entries: shownFrames.map(({ item, meta }) => ({
-          type: 'frame',
-          item,
-          meta,
-          title: elementPrimaryLabel(item, meta),
-          subtitle: `${countItemsInFrame(item, allElements, ctx.isFrame)} items · ${item.tile_key}`,
-          accent: meta?.color || ctx.authorColor(item.created_by),
-          badge: 'frame',
-          rightText: item.author_label || ctx.shortKey(item.created_by),
-          run: () => {
-            close();
-            ctx.onSelectElement(item);
-          },
-        })),
+        entries: shownFrames.map(({ item, meta }) => {
+          const count = countItemsInFrame(item, allElements, ctx.isFrame);
+          return {
+            type: 'frame',
+            item,
+            meta,
+            title: elementPrimaryLabel(item, meta),
+            subtitle: `${count} ${count === 1 ? 'item' : 'items'}${showTiles && item.tile_key ? ` · ${item.tile_key}` : ''}`,
+            accent: meta?.color || ctx.authorColor(item.created_by),
+            badge: 'frame',
+            rightText: item.author_label || ctx.shortKey(item.created_by),
+            run: () => {
+              close();
+              ctx.onSelectElement(item);
+            },
+          };
+        }),
       });
     }
 
@@ -372,17 +394,33 @@ export function createCommandPalette(ctx) {
         label: tokens.length === 0 ? `Recent Elements (${elements.length})` : `Elements (${elements.length})`,
         entries: shownEls.map(({ item, meta }) => {
           const kind = meta?.block || item.element_kind || 'element';
-          const snippet = elementSnippet(item, meta);
+          const rawSnippet = elementSnippet(item, meta);
           const author = item.author_label || ctx.shortKey(item.created_by);
+          const status = meta?.status ? String(meta.status) : '';
+
+          let subtitle = '';
+          let rightText = '';
+          if (showTiles) {
+            subtitle = rawSnippet && author ? `${rawSnippet} · ${author}` : rawSnippet || author;
+            rightText = item.tile_key || '';
+          } else if (status) {
+            const cleanSnippet = rawSnippet === `status: ${status}` ? '' : rawSnippet;
+            subtitle = cleanSnippet && author ? `${cleanSnippet} · ${author}` : cleanSnippet || author;
+            rightText = status;
+          } else {
+            subtitle = rawSnippet;
+            rightText = author;
+          }
+
           return {
             type: 'element',
             item,
             meta,
             title: elementPrimaryLabel(item, meta),
-            subtitle: snippet ? `${snippet} · ${author}` : `${author} · ${item.tile_key}`,
+            subtitle,
             accent: meta?.color || ctx.authorColor(item.created_by),
             badge: kind,
-            rightText: item.tile_key,
+            rightText,
             run: () => {
               close();
               ctx.onSelectElement(item);
