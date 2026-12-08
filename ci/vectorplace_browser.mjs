@@ -21,6 +21,7 @@ const chrome = spawn(chromePath, ['--headless=new', '--disable-gpu', '--no-first
   '--remote-debugging-port=0', `--user-data-dir=${profile}`], { detached: true, stdio: 'ignore' });
 const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 const pages = new Map();
+const network = new Map();
 let socket;
 let serial = 0;
 let stopPromise;
@@ -32,11 +33,11 @@ const failures = new Set(['cdp_timeout', 'cdp_refused', 'cdp_closed', 'browser_s
   'browser_invitation_preview', 'browser_waiting', 'browser_resume_operation', 'browser_canvas_ready',
   'browser_action', 'browser_cleanup', 'browser_redaction', 'browser_clipboard', 'browser_invitation_missing']);
 
-async function command(method, params = {}, sessionId) {
+async function command(method, params = {}, sessionId, timeoutMs = 20000) {
   if (socket.readyState !== WebSocket.OPEN) throw new Error('cdp_closed');
   const id = ++serial;
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => { calls.delete(id); reject(new Error('cdp_timeout')); }, 20000);
+    const timer = setTimeout(() => { calls.delete(id); reject(new Error('cdp_timeout')); }, timeoutMs);
     calls.set(id, { resolve, reject, timer });
     socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
   });
@@ -53,6 +54,17 @@ async function connect() {
   socket = new WebSocket(`ws://127.0.0.1:${port}${path}`);
   socket.onmessage = event => {
     const reply = JSON.parse(String(event.data));
+    const observed = network.get(reply.sessionId);
+    if (observed && ['Network.requestWillBeSent', 'Network.responseReceived'].includes(reply.method)) {
+      try {
+        const path = new URL((reply.params.request || reply.params.response).url).pathname;
+        if (reply.method === 'Network.requestWillBeSent' && path === '/api/invitations/create') observed.createRequests += 1;
+        if (reply.method === 'Network.responseReceived') {
+          const target = path === '/api/invitations/create' ? observed.createStatuses : path === '/api/invitations' ? observed.listStatuses : null;
+          if (target && target.length < 50) target.push(reply.params.response.status);
+        }
+      } catch { /* Only fixed local paths and numeric HTTP statuses are retained. */ }
+    }
     const pending = calls.get(reply.id);
     if (!pending) return;
     calls.delete(reply.id); clearTimeout(pending.timer);
@@ -66,8 +78,8 @@ async function connect() {
   await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = () => reject(new Error('browser_connect')); });
 }
 
-async function evaluate(page, expression) {
-  const reply = await command('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true, userGesture: true }, page);
+async function evaluate(page, expression, timeoutMs = 20000) {
+  const reply = await command('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true, userGesture: true }, page, timeoutMs);
   if (reply.exceptionDetails) throw new Error('browser_script');
   return reply.result?.value;
 }
@@ -100,8 +112,10 @@ async function open(name, url) {
     const { targetId } = await command('Target.createTarget', { url: 'about:blank' });
     ({ sessionId: page } = await command('Target.attachToTarget', { targetId, flatten: true }));
     pages.set(name, page);
+    network.set(page, { createRequests: 0, createStatuses: [], listStatuses: [] });
     await command('Page.enable', {}, page);
     await command('Runtime.enable', {}, page);
+    await command('Network.enable', {}, page);
     await command('Emulation.setDeviceMetricsOverride', { width: 1360, height: 1000, deviceScaleFactor: 1, mobile: false }, page);
   }
   await command('Page.navigate', { url }, page);
@@ -113,19 +127,19 @@ async function open(name, url) {
   return page;
 }
 
-async function picture(page, name) {
+async function picture(page, name, timeoutMs = 20000) {
   // The rule covers newly rendered fields too, so polling cannot reveal a
   // token between redaction and capture. No raw form value is saved to disk.
-  await evaluate(page, `(()=>{const s=document.createElement('style');s.id='ci-secret-redaction';s.textContent='textarea,#share-link-box{visibility:hidden!important}';document.head.appendChild(s)})()`);
+  await evaluate(page, `(()=>{const s=document.createElement('style');s.id='ci-secret-redaction';s.textContent='textarea,#share-link-box{visibility:hidden!important}';document.head.appendChild(s)})()`, timeoutMs);
   try {
-    if (!await evaluate(page, `[...document.querySelectorAll('textarea,#share-link-box')].every(e=>getComputedStyle(e).visibility==='hidden')`)) throw new Error('browser_redaction');
-    const { data } = await command('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false }, page);
+    if (!await evaluate(page, `[...document.querySelectorAll('textarea,#share-link-box')].every(e=>getComputedStyle(e).visibility==='hidden')`, timeoutMs)) throw new Error('browser_redaction');
+    const { data } = await command('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false }, page, timeoutMs);
     const bytes = Buffer.from(data, 'base64');
     const path = join(pictures, `${name}.png`);
     writeFileSync(path, bytes, { mode: 0o600 });
     return { file: `${name}.png`, sha256: createHash('sha256').update(bytes).digest('hex') };
   } finally {
-    await evaluate(page, `document.querySelector('#ci-secret-redaction')?.remove()`);
+    await evaluate(page, `document.querySelector('#ci-secret-redaction')?.remove()`, timeoutMs);
   }
 }
 
@@ -165,7 +179,26 @@ async function action(input) {
     await click(page, '#canvas-tab-list');
     await fill(page, '#canvas-create-name', input.name);
     await click(page, '#canvas-create-btn');
-    await wait(page, `!!document.querySelector('.invitation-operation[data-operation-id]')`, 'browser_create_progress');
+    try {
+      await wait(page, `!!document.querySelector('.invitation-operation[data-operation-id]')`, 'browser_create_progress');
+    } catch (error) {
+      // Closed flags and a redacted view locate the real failure without form contents.
+      error.diagnostic = { ...network.get(page) };
+      try { Object.assign(error.diagnostic, await evaluate(page, `(()=>({
+        modalVisible:!document.querySelector('#canvas-modal').classList.contains('hidden'),
+        listTabActive:document.querySelector('#canvas-tab-list').classList.contains('active'),
+        shareTabActive:document.querySelector('#canvas-tab-share').classList.contains('active'),
+        createNamePresent:!!document.querySelector('#canvas-create-name').value,
+        createDisabled:document.querySelector('#canvas-create-btn').disabled,
+        hasVisibleError:!!document.querySelector('#canvas-modal-error').textContent,
+        serviceUnavailable:document.querySelector('#canvas-modal-error').textContent.includes('local VectorPlace service is unavailable'),
+        operationCount:document.querySelectorAll('.invitation-operation[data-operation-id]').length
+      }))()`, 2500)); } catch { error.diagnostic.observationUnavailable = true; }
+      // At most five 2.5s CDP waits fit inside the unchanged outer action budget.
+      try { error.screenshot = await picture(page, 'publisher-create-failure', 2500); }
+      catch { error.diagnostic.screenshotUnavailable = true; }
+      throw error;
+    }
     const operationId = await evaluate(page, `document.querySelector('.invitation-operation').dataset.operationId`);
     const screenshot = await picture(page, 'publisher-create-progress');
     return { operationId, screenshot };
@@ -237,7 +270,8 @@ try {
       if (input.action === 'close') break;
     } catch (error) {
       // Do not emit exception text/CDP replies: they can include form contents.
-      process.stdout.write(`${JSON.stringify({ id: input?.id, error: failures.has(error?.message) ? error.message : 'browser_operation_failed' })}\n`);
+      process.stdout.write(`${JSON.stringify({ id: input?.id, error: failures.has(error?.message) ? error.message : 'browser_operation_failed',
+        ...(error?.diagnostic ? { diagnostic: error.diagnostic, screenshot: error.screenshot } : {}) })}\n`);
     }
   }
 } finally { await stop(); }

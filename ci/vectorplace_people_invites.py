@@ -34,6 +34,15 @@ from vectorplace_org_share import (
     launcher_env, people_root, require_ci, vectorplace,
 )
 
+INVITE_STATUSES = {"preparing", "open", "bound", "publishing", "complete", "waiting", "downloading",
+                   "ready", "cancelled", "expired", "failed"}
+INVITE_ACTIONS = {"recover_status", "prepare_canvas", "save_handle", "create_invitation", "identity", "sign",
+                  "verify", "seal", "open", "fetch", "upload", "register_voucher", "databases"}
+INVITE_REASONS = {"native_refusal", "mailbox_origin_unavailable", "mailbox_configuration", "mailbox_contract",
+                  "paid_account_required", "voucher_used", "cloud_payment_required", "publisher_permission_missing",
+                  "app_database_binding_mismatch", "native_transport", "people_command", "type_error",
+                  "local_state_error", "invalid_request", "permission_denied", "conflict", "busy", "no_cloud_account"}
+
 
 class BrowserOperation:
     """One real Chrome session; private stdin/stdout never become CI logs."""
@@ -60,6 +69,10 @@ class BrowserOperation:
             reply = decode_json(self.process.stdout.readline())
         except (OSError, ValueError):
             fail("browser_" + action + "_process")
+        if "error" in reply and action == "create":
+            print(json.dumps({"browserCreateFailure": reply.get("diagnostic") or {}}), flush=True)
+            if picture := reply.get("screenshot"):
+                summary(f"- Actual browser create: **failed**; redacted `{picture['file']}` SHA-256 `{picture['sha256']}`")
         require(reply.get("id") == self.serial and "error" not in reply, "browser_" + action,
                 detail=reply.get("error") or "unexpected browser operation reply")
         result = reply.get("result") or {}
@@ -225,7 +238,34 @@ def invitation_flow(publisher, invitee, root, environment, browser):
     no_cloud_account(invitee)
     with canvas_server(publisher, root, "invite-owner-create", crash=True) as owner_url:
         active_before = canvas_http(owner_url, "/api/info")["info"]["database_id"]
-        started = browser.action("create", url=owner_url, name="People invitation canvas")
+        try:
+            started = browser.action("create", url=owner_url, name="People invitation canvas")
+        except OperationError:
+            try:
+                state = canvas_http(owner_url, "/api/invitations")
+                safe = []
+                for operation in state.get("operations", [])[:4]:
+                    diagnostic = operation.get("diagnostic") or {}
+                    reason = diagnostic.get("reason")
+                    labels = {"phase": diagnostic.get("phase") if isinstance(diagnostic.get("phase"), str)
+                              and diagnostic["phase"] in INVITE_STATUSES else "unknown",
+                              "action": diagnostic.get("action") if isinstance(diagnostic.get("action"), str)
+                              and diagnostic["action"] in INVITE_ACTIONS else "unknown",
+                              "reason": reason if isinstance(reason, str) and (reason in INVITE_REASONS or
+                              re.fullmatch(r"mailbox_http_[1-5][0-9]{2}", reason)) else "unknown"}
+                    code = diagnostic.get("httpStatus")
+                    labels["httpStatus"] = code if type(code) is int and 0 <= code <= 599 else 0
+                    status = operation.get("status")
+                    safe.append({"status": status if isinstance(status, str) and status in INVITE_STATUSES else "unknown",
+                                 "hasError": bool(operation.get("error")), "diagnostic": labels,
+                                 "progress": {key: value is True for key, value in (operation.get("progress") or {}).items()
+                                              if key in ("requestUploaded", "recipientBound", "grantRecorded",
+                                                         "grantPublished", "responsePrepared", "attached")}})
+                print(json.dumps({"createBackendProgress": {"operations": safe,
+                                                          "hasWorkerError": bool(state.get("workerError"))}}), flush=True)
+            except (OperationError, OSError, ValueError):
+                print(json.dumps({"createBackendProgress": {"unavailable": True}}), flush=True)
+            raise
         request_id = started.get("operationId")
         require(isinstance(request_id, str), "invitation_create_handle")
         prepared = await_invitation(owner_url, request_id, lambda value: isinstance(value.get("invitation"), str))
