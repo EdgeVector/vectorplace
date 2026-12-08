@@ -6,13 +6,13 @@
       "name": "vectorplace",
       "dependencies": {
         "@lastdb/app-sdk": "0.27.0",
-        "@lastdb/people-client": "git+https://github.com/EdgeVector/people.git#5654d1f69860a621a49fdce191f06472cacd669b",
+        "@lastdb/people-client": "git+https://github.com/EdgeVector/people.git#9f97e01cbdfdb97626c7efc33d6f0dc34f015dc2",
       },
     },
   },
   "packages": {
     "@lastdb/app-sdk": ["@lastdb/app-sdk@0.27.0", "", {}, "sha512-BOUpgphyAeK6BBS9jMrU62jtQzppVCegqlE1mdZtUHJcPUUWFtMXVz8K9dx3qE1bNp9FNIQp6ZMHHfV3uZC2JQ=="],
 
-    "@lastdb/people-client": ["@lastdb/people-client@github:EdgeVector/people#5654d1f", {}, "EdgeVector-people-5654d1f", "sha512-0R/zt25UCd4ONVFSyXuTFFf/LS72Q1LhCP+TDFHrNbiiEUFvL4kUBew8S4dFyTubq+Xx9a6pzaxJR0234nvSxg=="],
+    "@lastdb/people-client": ["@lastdb/people-client@github:EdgeVector/people#9f97e01", {}, "EdgeVector-people-9f97e01", "sha512-taDVa86Ar8rnx3Jnau1FuKJ3Gsjpc+nZiShDc8oCaaq0VmqU/hETXuyITRSO8iCEmKP3W2cjbbQ85TX8ojSsFA=="],
   }
 }
