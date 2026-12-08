@@ -43,7 +43,8 @@ reloads or closes. Both sides retain their operation handles, so reopening the
 sharing panel resumes progress. The recipient sees waiting, downloading and ready
 separately. **Copy again** copies the same prepared invitation.
 
-People 1.1.0 or newer is an installed app dependency. **Create only** still makes
+Use LastDB 0.23.97 or newer for the installed invitation flow. People 1.1.0 or
+newer is an installed app dependency. **Create only** still makes
 a local canvas. Older read links and manual grants remain under **Advanced access
 and older links** for existing installations.
 
