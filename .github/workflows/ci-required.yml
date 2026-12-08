@@ -49,6 +49,8 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Validate manifest JSON
         run: python3 -m json.tool lastdb-app.json > /dev/null
+      - name: Check app versioning
+        run: python3 scripts/check-app-versioning.py
       - name: Bundle TypeScript sources
         run: bun build --target=bun --outdir "${RUNNER_TEMP}/vp-ci-check" app.ts src/store.ts src/server.ts
       - name: Check frontend ES modules syntax
