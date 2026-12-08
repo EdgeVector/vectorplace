@@ -35,7 +35,7 @@
       </button>
     </div>
 
-    <!-- Center Cluster: 4-Lens Switcher -->
+    <!-- Center Cluster: 3-Lens Switcher -->
     <nav id="lens-switcher" class="lens-switcher" role="tablist" aria-label="Canvas lenses">
       <button type="button" class="lens-btn active" data-lens="arch" role="tab" aria-selected="true">Architecture</button>
       <button type="button" class="lens-btn" data-lens="status" role="tab" aria-selected="false">Live Status</button>
@@ -43,10 +43,9 @@
         <span>Reviews</span>
         <span id="reviews-badge-count" class="lens-badge hidden">0</span>
       </button>
-      <button type="button" class="lens-btn" data-lens="tiles" role="tab" aria-selected="false">Tiles</button>
     </nav>
 
-    <!-- Right Cluster: Diff Digest, Authors, Sync Pill, ⌘K, Theme, Present, Share -->
+    <!-- Right Cluster: Diff Digest, Authors, Sync Pill, ⌘K, Tiles, Theme, Present, Share -->
     <div class="header-right">
       <button id="btn-diff-digest" class="diff-digest-btn hidden" type="button" title="View updates received since you were last active">
         <span aria-hidden="true">✦</span>
@@ -67,6 +66,15 @@
 
       <button id="btn-palette" class="header-kbd-btn" type="button" title="Instant local search &amp; commands (⌘K)">
         <span class="mono">⌘K</span>
+      </button>
+
+      <button id="btn-toggle-tiles" class="header-icon-btn" type="button" title="Toggle LastDB spatial tile boundaries (G)" aria-pressed="false">
+        <svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+          <line x1="6.5" y1="2.5" x2="6.5" y2="15.5" />
+          <line x1="11.5" y1="2.5" x2="11.5" y2="15.5" />
+          <line x1="2.5" y1="6.5" x2="15.5" y2="6.5" />
+          <line x1="2.5" y1="11.5" x2="15.5" y2="11.5" />
+        </svg>
       </button>
 
       <button id="btn-theme" class="header-icon-btn" type="button" title="Toggle Warm Graphite / Warm Paper surface">
@@ -157,6 +165,7 @@
           </div>
         </div>
       </div>
+      <div id="rail-resizer" class="rail-resizer" title="Drag to resize sidebar" aria-hidden="true"></div>
     </aside>
 
     <!-- Infinite SVG Viewport Stage -->
@@ -271,43 +280,49 @@
         </div>
       </div>
 
-      <!-- Floating Contextual Selection Bar (hovers above selected element(s)) -->
+      <!-- Floating Contextual Selection Bar (compact primary toolbar + More ⋯ popover) -->
       <div id="selection-bar" class="selection-bar hidden" role="toolbar" aria-label="Selection actions">
-        <div id="sel-colors" class="sel-colors"></div>
-
         <div id="sel-card-controls" class="sel-group hidden">
-          <span class="bar-sep"></span>
           <button id="sel-status-btn" type="button" class="sel-btn sel-status-btn" title="Cycle service health status">
             <span id="sel-status-dot" class="status-pill-dot"></span>
             <span id="sel-status-label">Healthy</span>
           </button>
-          <button id="sel-metric-btn" type="button" class="sel-btn mono" title="Add or edit live metric strip">+ Metric</button>
         </div>
-        <a id="sel-open-url" class="sel-btn sel-url-btn hidden" target="_blank" rel="noopener noreferrer" title="Open linked URL">Open ↗</a>
 
         <span class="bar-sep"></span>
-        <button id="sel-connect-btn" type="button" class="sel-btn" title="Draw a bound orthogonal connector from this element">Connect ↗</button>
+        <button id="sel-connect-btn" type="button" class="sel-btn" title="Draw a bound orthogonal connector from this element">Connect</button>
         <button id="sel-pin-btn" type="button" class="sel-btn" title="Attach a Spatial Review Pin (M)">Pin</button>
-
-        <div class="sel-react-wrap">
-          <button id="sel-react-btn" type="button" class="sel-btn" title="Add micro-reaction stamp" aria-haspopup="menu">☺+</button>
-          <div id="react-popover" class="react-popover hidden" role="menu" aria-label="Micro reactions">
-            <button type="button" class="react-opt" data-reaction="🚀" title="Ship it">🚀</button>
-            <button type="button" class="react-opt" data-reaction="✓" title="Approved">✓</button>
-            <button type="button" class="react-opt" data-reaction="🛡" title="Verified / Protected">🛡</button>
-            <button type="button" class="react-opt" data-reaction="❓" title="Needs question">❓</button>
-            <button type="button" class="react-opt" data-reaction="🔥" title="Hot / Urgent">🔥</button>
-          </div>
-        </div>
 
         <span class="bar-sep"></span>
         <button id="sel-edit-btn" type="button" class="sel-btn" title="Edit block (Double-click)">Edit</button>
-        <button id="sel-dup-btn" type="button" class="sel-btn" title="Duplicate (⌘D)">Dup</button>
-        <button id="sel-svg-btn" type="button" class="sel-btn" title="Copy selection as standalone SVG">SVG</button>
-        <button id="sel-del-btn" type="button" class="sel-btn sel-btn-danger" title="Delete selected (Del)">Del</button>
+        <button id="sel-inspect-btn" type="button" class="sel-btn" title="Toggle Card &amp; Record Inspector">Inspect</button>
 
         <span class="bar-sep"></span>
-        <button id="sel-inspect-btn" type="button" class="sel-btn mono" title="Inspect raw LastDB record metadata ({ })">{ }</button>
+        <div class="sel-more-wrap">
+          <button id="sel-more-btn" type="button" class="sel-btn sel-more-btn" title="More actions" aria-haspopup="menu" aria-expanded="false">⋯</button>
+          <div id="sel-more-popover" class="sel-more-popover hidden" role="menu" aria-label="More selection actions">
+            <div id="sel-colors" class="sel-colors sel-more-colors"></div>
+            <div class="sel-more-actions">
+              <button id="sel-metric-btn" type="button" class="sel-btn sel-more-item mono" role="menuitem" title="Add or edit live metric strip">+ Metric</button>
+              <a id="sel-open-url" class="sel-btn sel-more-item sel-url-btn hidden" role="menuitem" target="_blank" rel="noopener noreferrer" title="Open linked URL">Open ↗</a>
+              <div class="sel-react-wrap sel-more-react">
+                <button id="sel-react-btn" type="button" class="sel-btn sel-more-item" title="Add micro-reaction stamp" aria-haspopup="menu">React ☺+</button>
+                <div id="react-popover" class="react-popover hidden" role="menu" aria-label="Micro reactions">
+                  <button type="button" class="react-opt" data-reaction="🚀" title="Ship it">🚀</button>
+                  <button type="button" class="react-opt" data-reaction="✓" title="Approved">✓</button>
+                  <button type="button" class="react-opt" data-reaction="🛡" title="Verified / Protected">🛡</button>
+                  <button type="button" class="react-opt" data-reaction="❓" title="Needs question">❓</button>
+                  <button type="button" class="react-opt" data-reaction="🔥" title="Hot / Urgent">🔥</button>
+                </div>
+              </div>
+              <div class="sel-more-row">
+                <button id="sel-dup-btn" type="button" class="sel-btn sel-more-item" role="menuitem" title="Duplicate (⌘D)">Duplicate</button>
+                <button id="sel-svg-btn" type="button" class="sel-btn sel-more-item" role="menuitem" title="Copy selection as standalone SVG">Copy SVG</button>
+              </div>
+              <button id="sel-del-btn" type="button" class="sel-btn sel-more-item sel-btn-danger" role="menuitem" title="Delete selected (Del)">Delete</button>
+            </div>
+          </div>
+        </div>
       </div>
 
       <!-- Schema / Read-only / Layer 2 Notice -->
@@ -388,7 +403,7 @@
         </div>
       </div>
 
-      <!-- Bottom-Center Ergonomic Floating Tool Pill (tldraw / Figma style) -->
+      <!-- Bottom-Center Ergonomic Floating Tool Pill (7 core tools + Shapes flyout + ⌘K Command) -->
       <aside id="tool-dock" class="tool-dock" aria-label="Canvas tools">
         <button type="button" class="tool-btn active" data-tool="select" title="Select, Move, Resize &amp; Marquee (V)">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 3l14 9-7 2-3 7z"/></svg>
@@ -424,23 +439,6 @@
           </svg>
           <span class="tool-key">M</span>
         </button>
-        <div class="dock-sep"></div>
-        <button type="button" class="tool-btn" data-tool="pen" title="Smooth Freehand Pen (P)">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/></svg>
-          <span class="tool-key">P</span>
-        </button>
-        <button type="button" class="tool-btn" data-tool="rect" title="Rectangle (R)">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="5" width="16" height="14" rx="2.5"/></svg>
-          <span class="tool-key">R</span>
-        </button>
-        <button type="button" class="tool-btn" data-tool="circle" title="Circle (C)">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/></svg>
-          <span class="tool-key">C</span>
-        </button>
-        <button type="button" class="tool-btn" data-tool="text" title="Text Label (T)">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
-          <span class="tool-key">T</span>
-        </button>
         <button type="button" class="tool-btn" data-tool="frame" title="Named Frame / Slide Section (F)">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
             <line x1="7" y1="3" x2="7" y2="21" />
@@ -450,14 +448,47 @@
           </svg>
           <span class="tool-key">F</span>
         </button>
-        <button type="button" class="tool-btn" data-tool="stamp" title="Vector Stamps (S)">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.8 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2"/></svg>
-          <span class="tool-key">S</span>
-        </button>
+        <div class="dock-sep"></div>
+        <div class="dock-shapes-wrap">
+          <button id="tool-shapes-btn" type="button" class="tool-btn tool-shapes-btn" title="Drawing &amp; Shapes: Pen (P), Rect (R), Circle (C), Text (T), Stamps (S)" aria-haspopup="menu" aria-expanded="false">
+            <span id="tool-shapes-icon" class="tool-shapes-icon">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="5" width="16" height="14" rx="2.5"/></svg>
+            </span>
+            <span class="tool-shapes-caret" aria-hidden="true">▾</span>
+            <span id="tool-shapes-key" class="tool-key">R</span>
+          </button>
+          <div id="shapes-flyout" class="shapes-flyout hidden" role="menu" aria-label="Drawing and shape tools">
+            <button type="button" class="tool-btn shapes-flyout-item" data-tool="pen" role="menuitem" title="Smooth Freehand Pen (P)">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/></svg>
+              <span class="shapes-item-label">Pen</span>
+              <kbd class="shapes-item-kbd">P</kbd>
+            </button>
+            <button type="button" class="tool-btn shapes-flyout-item" data-tool="rect" role="menuitem" title="Rectangle (R)">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="5" width="16" height="14" rx="2.5"/></svg>
+              <span class="shapes-item-label">Rectangle</span>
+              <kbd class="shapes-item-kbd">R</kbd>
+            </button>
+            <button type="button" class="tool-btn shapes-flyout-item" data-tool="circle" role="menuitem" title="Circle (C)">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/></svg>
+              <span class="shapes-item-label">Circle</span>
+              <kbd class="shapes-item-kbd">C</kbd>
+            </button>
+            <button type="button" class="tool-btn shapes-flyout-item" data-tool="text" role="menuitem" title="Text Label (T)">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
+              <span class="shapes-item-label">Text</span>
+              <kbd class="shapes-item-kbd">T</kbd>
+            </button>
+            <button type="button" class="tool-btn shapes-flyout-item" data-tool="stamp" role="menuitem" title="Vector Stamps (S)">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.8 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2"/></svg>
+              <span class="shapes-item-label">Stamps</span>
+              <kbd class="shapes-item-kbd">S</kbd>
+            </button>
+          </div>
+        </div>
         <div class="dock-sep dock-cmd-sep"></div>
         <button id="dock-cmd-btn" type="button" class="dock-cmd-btn" title="Quick search, drop cards, switch lenses, or paste Mermaid (⌘K)">
           <span class="dock-cmd-kbd mono">⌘K</span>
-          <span class="dock-cmd-placeholder">Command…</span>
+          <span class="dock-cmd-placeholder">Command</span>
         </button>
       </aside>
 
@@ -527,8 +558,8 @@
       </div>
     </aside>
 
-    <!-- Collapsible Right Drawer 2: LastDB Record Inspector (hidden by default; opened via { } on selection bar) -->
-    <aside id="inspector" class="right-drawer inspector hidden" aria-label="LastDB Record Inspector">
+    <!-- Collapsible Right Drawer 2: Card & Element Inspector (hidden by default; opened via Inspect on selection bar) -->
+    <aside id="inspector" class="right-drawer inspector hidden" aria-label="Card and Element Inspector">
       <div class="drawer-header">
         <div class="popover-title-group">
           <span id="insp-kind" class="kind-pill">card</span>
@@ -537,36 +568,88 @@
         <button id="insp-close" type="button" class="icon-btn" title="Close Inspector (Esc)">✕</button>
       </div>
 
-      <div class="drawer-scroll">
-        <h3 id="insp-title" class="insp-title">Untitled</h3>
+      <div class="drawer-scroll insp-scroll">
+        <div class="insp-hero">
+          <h3 id="insp-title" class="insp-title">Untitled</h3>
+          <p id="insp-subtitle" class="insp-subtitle hidden"></p>
+        </div>
 
-        <div class="insp-author-card">
-          <span id="insp-author-avatar" class="avatar-dot"></span>
-          <div class="insp-author-meta">
-            <div id="insp-author-name" class="insp-author-name"></div>
-            <div id="insp-key" class="insp-author-key mono"></div>
+        <section id="insp-status-section" class="insp-section hidden">
+          <div class="insp-section-label">Health Status</div>
+          <div id="insp-status-pills" class="insp-status-pills"></div>
+        </section>
+
+        <section id="insp-metric-section" class="insp-section hidden">
+          <div class="insp-section-label">Live Metric</div>
+          <div id="insp-metric-card" class="insp-metric-card">
+            <span id="insp-metric-value" class="insp-metric-value mono"></span>
+            <button id="insp-metric-edit" type="button" class="mini-btn">Edit</button>
           </div>
-        </div>
+        </section>
 
-        <div class="node-kv">
-          <div class="kv-row"><span class="kv-k">Hash (tile)</span><span id="insp-tile" class="kv-v mono"></span></div>
-          <div class="kv-row"><span class="kv-k">Range</span><span id="insp-range" class="kv-v mono"></span></div>
-          <div class="kv-row"><span class="kv-k">Bounds</span><span id="insp-bounds" class="kv-v mono"></span></div>
-          <div class="kv-row hidden" id="insp-url-row"><span class="kv-k">Link</span><a id="insp-url" class="kv-v kv-link mono" target="_blank" rel="noopener noreferrer"></a></div>
-          <div class="kv-row hidden" id="insp-frame-row"><span class="kv-k">Contains</span><span id="insp-frame-count" class="kv-v mono"></span></div>
-          <div class="kv-row hidden" id="insp-revision-row"><span class="kv-k">Revision</span><span id="insp-revision" class="kv-v mono"></span></div>
-          <div class="kv-row"><span class="kv-k">Placed</span><span id="insp-time" class="kv-v"></span></div>
-        </div>
+        <section id="insp-link-section" class="insp-section hidden">
+          <div class="insp-section-label">Link</div>
+          <a id="insp-link-anchor" class="insp-link-card mono" target="_blank" rel="noopener noreferrer"></a>
+        </section>
+
+        <section id="insp-connections-section" class="insp-section hidden">
+          <div class="insp-section-label">Connections &amp; Impact</div>
+          <div id="insp-incoming-wrap" class="insp-conn-group hidden">
+            <span class="insp-conn-dir">Upstream</span>
+            <div id="insp-incoming-list" class="insp-conn-list"></div>
+          </div>
+          <div id="insp-outgoing-wrap" class="insp-conn-group hidden">
+            <span class="insp-conn-dir">Downstream</span>
+            <div id="insp-outgoing-list" class="insp-conn-list"></div>
+          </div>
+        </section>
+
+        <section id="insp-pins-section" class="insp-section hidden">
+          <div class="insp-pins-row">
+            <span id="insp-pins-summary" class="insp-pins-summary">0 review pins</span>
+            <button id="insp-add-pin" type="button" class="mini-btn">+ Pin</button>
+          </div>
+        </section>
+
+        <section id="insp-colors-section" class="insp-section">
+          <div class="insp-section-label">Accent</div>
+          <div id="insp-colors" class="sel-colors"></div>
+        </section>
 
         <div class="insp-util-row">
           <button id="insp-edit" type="button" class="btn btn-secondary btn-sm hidden" title="Double-click block to edit">Edit</button>
           <button id="insp-duplicate" type="button" class="btn btn-secondary btn-sm" title="Duplicate offset +28px (⌘D)">Duplicate</button>
           <button id="insp-copy-svg" type="button" class="btn btn-secondary btn-sm" title="Copy clean SVG to clipboard">Copy SVG</button>
+          <button id="insp-copy-cli" type="button" class="btn btn-secondary btn-sm" title="Copy CLI update command">Copy CLI</button>
         </div>
 
+        <details id="insp-record-details" class="insp-record-details">
+          <summary>LastDB Record &amp; Provenance</summary>
+          <div class="insp-record-body">
+            <div class="insp-author-card">
+              <span id="insp-author-avatar" class="avatar-dot"></span>
+              <div class="insp-author-meta">
+                <div id="insp-author-name" class="insp-author-name"></div>
+                <div id="insp-key" class="insp-author-key mono"></div>
+              </div>
+            </div>
+
+            <div class="node-kv">
+              <div class="kv-row"><span class="kv-k">Hash (tile)</span><span id="insp-tile" class="kv-v mono"></span></div>
+              <div class="kv-row"><span class="kv-k">Range</span><span id="insp-range" class="kv-v mono"></span></div>
+              <div class="kv-row"><span class="kv-k">Bounds</span><span id="insp-bounds" class="kv-v mono"></span></div>
+              <div class="kv-row hidden" id="insp-url-row"><span class="kv-k">Link</span><a id="insp-url" class="kv-v kv-link mono" target="_blank" rel="noopener noreferrer"></a></div>
+              <div class="kv-row hidden" id="insp-frame-row"><span class="kv-k">Contains</span><span id="insp-frame-count" class="kv-v mono"></span></div>
+              <div class="kv-row hidden" id="insp-revision-row"><span class="kv-k">Revision</span><span id="insp-revision" class="kv-v mono"></span></div>
+              <div class="kv-row"><span class="kv-k">Placed</span><span id="insp-time" class="kv-v"></span></div>
+            </div>
+
+            <button id="insp-mute" type="button" class="btn btn-secondary btn-sm btn-full">Mute Author Locally</button>
+          </div>
+        </details>
+
         <div class="insp-actions">
-          <button id="insp-delete" type="button" class="btn btn-danger">Delete Element</button>
-          <button id="insp-mute" type="button" class="btn btn-secondary">Mute Author Locally</button>
+          <button id="insp-delete" type="button" class="btn btn-danger btn-full">Delete Element</button>
         </div>
       </div>
     </aside>
@@ -646,6 +729,7 @@
       <span><kbd>R</kbd> <kbd>C</kbd> <kbd>T</kbd> Shapes / Text</span>
       <span><kbd>S</kbd> Vector Stamps</span>
       <span><kbd>[</kbd> Toggle Rail</span>
+      <span><kbd>G</kbd> Spatial Tiles Overlay</span>
       <span><kbd>Space</kbd> Hold to Pan</span>
       <span><kbd>⌘D</kbd> Duplicate</span>
       <span><kbd>DblClick</kbd> Inline Edit</span>
@@ -653,6 +737,7 @@
       <span><kbd>0</kbd> Fit Canvas</span>
       <span><kbd>⌘Z</kbd> Undo Batch</span>
       <span><kbd>Del</kbd> Delete Selected</span>
+      <span><kbd>Esc</kbd> Clear / Close</span>
     </div>
     <p class="help-foot">
       Every record lives in your local LastDB replica under <code>vectorplace/Element</code>. Zero central DB, cryptographic authorship, and Layer 2 write/submit protection.
@@ -804,9 +889,9 @@
               <input id="grant-grantee" type="text" class="modal-input mono" placeholder="Collaborator public key or 'any'" />
               <div class="inline-form-row">
                 <select id="grant-role" class="modal-select">
-                  <option value="read">read (view only)</option>
-                  <option value="submit" selected>submit (review pins + own notes)</option>
-                  <option value="write">write (direct commits)</option>
+                  <option value="read">read · view only</option>
+                  <option value="submit" selected>submit · pins &amp; own notes</option>
+                  <option value="write">write · direct edits</option>
                 </select>
                 <select id="grant-period" class="modal-select">
                   <option value="0">No expiry</option>
