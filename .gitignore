@@ -1,6 +1,7 @@
 node_modules/
 .vectorplace-data/
 .lastdb-dev/
+.portal-worktree
 *.log
 __pycache__/
 *.pyc
