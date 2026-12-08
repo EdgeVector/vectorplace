@@ -178,8 +178,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: EdgeVector/people
-          # People invitation candidate; update to its accepted source before merge.
-          ref: dd010540f5c2122757cef6ce21a41925f9f43261
+          # Accepted People 1.1.0 source, matching the people-client dependency.
+          ref: effc67ab296dabc35c64159d63a26aff6272f035
           path: people-source
           persist-credentials: false
       - name: Verify People release version
