@@ -1,10 +1,30 @@
 {
   "app_id": "vectorplace",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "skills": {
     "vectorplace-edit-canvas": {
       "path": "skills/vectorplace-edit-canvas/SKILL.md",
-      "description": "Inspect a VectorPlace canvas and add notes, stamps, or Mermaid diagrams to the selected LastDB database."
+      "description": "Add or edit VectorPlace notes, stamps, service cards, frames, or existing canvas elements in a selected LastDB database."
+    },
+    "vectorplace-select-canvas": {
+      "path": "skills/vectorplace-select-canvas/SKILL.md",
+      "description": "Find the right personal, organization, or shared VectorPlace canvas, inspect its elements, and check what the current node can do."
+    },
+    "vectorplace-import-mermaid": {
+      "path": "skills/vectorplace-import-mermaid/SKILL.md",
+      "description": "Place a Mermaid flowchart or architecture diagram on a VectorPlace canvas, lay it out in a frame, and verify the imported elements."
+    },
+    "vectorplace-review-design": {
+      "path": "skills/vectorplace-review-design/SKILL.md",
+      "description": "Review a VectorPlace design by placing spatial pins, replying to a discussion, resolving a review, or reopening a pin."
+    },
+    "vectorplace-update-live-status": {
+      "path": "skills/vectorplace-update-live-status/SKILL.md",
+      "description": "Update health or metrics on existing VectorPlace Service Cards and verify the Live Status view."
+    },
+    "vectorplace-share-canvas": {
+      "path": "skills/vectorplace-share-canvas/SKILL.md",
+      "description": "Create or join a shared VectorPlace canvas through People invitations, choose the right access, and confirm teammates can see the same board."
     }
   },
   "source": "https://github.com/EdgeVector/vectorplace",
