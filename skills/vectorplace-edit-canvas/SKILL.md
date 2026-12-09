@@ -1,34 +1,23 @@
 ---
 name: vectorplace-edit-canvas
-description: Inspect a VectorPlace canvas and add notes, stamps, or Mermaid diagrams to the selected LastDB database.
+description: "Add or edit VectorPlace notes, stamps, service cards, frames, or existing canvas elements in a selected LastDB database."
 ---
 
-# Edit a VectorPlace canvas
+# Edit canvas
 
-Use the installed VectorPlace launcher. Pass the target canvas database ID as
-`--db` to each command that reads or edits canvas contents.
+## Find the target before editing
 
-1. Run `vectorplace canvases --json` and match the user's canvas to a unique
-   entry in `canvases`. If multiple entries match, ask which canvas they mean.
-2. Run `vectorplace status --db "$canvas_id" --json` and check the resolved
-   `database_id`, `database_name`, and `role`. `owner` and `write` can apply
-   edits. `submit` can propose them for the owner. `read` can inspect the canvas.
-3. Run `vectorplace list --db "$canvas_id" --json` before writing. Use the listed
-   bounds to pick an open spot near related elements or the location the user
-   requested. Reuse an existing element when the user asked to edit it.
+Use `vectorplace canvases --json` to select the board's exact database ID. Run `vectorplace status --db "$canvas_id" --json` to check the role, then `vectorplace list --db "$canvas_id" --json` to locate the target or an open area. Use the bounds from the board for coordinates.
 
-## Add content
+| Intent | Launcher command |
+| --- | --- |
+| Add a note | `vectorplace sticky --db "$canvas_id" --text "$note" --x "$x" --y "$y" --json` |
+| Place a stamp | `vectorplace place --db "$canvas_id" --stamp database --title "$title" --x "$x" --y "$y" --json` |
+| Add a service card | `vectorplace card --db "$canvas_id" --title "$title" --x "$x" --y "$y" --json` |
+| Add a named frame | `vectorplace frame --db "$canvas_id" --title "$title" --x "$x" --y "$y" --w "$width" --h "$height" --json` |
+| Edit an existing element | `vectorplace update --db "$canvas_id" --id "$element_id" --title "$title" --json` |
+| Remove an exact element | `vectorplace delete --db "$canvas_id" --tile "$tile_key" --range "$range_key" --json` |
 
-```sh
-vectorplace sticky --db "$canvas_id" --text "Review relay changes" --x 460 --y 120 --json
-vectorplace place --db "$canvas_id" --stamp database --title "Local Node" --x 120 --y 120 --json
-vectorplace import-mermaid diagram.mmd --db "$canvas_id" --frame "System Architecture" --x 120 --y 40 --json
-```
+Use the proposed or applied result returned by the command. A `submit` member's edits can remain pending. When moving an element, use the returned key for subsequent operations because moving across tiles can change the record key. Confirm an applied edit by listing the same canvas and matching the returned ID or key.
 
-Use coordinates selected from the actual canvas. The Mermaid importer supports
-flowcharts. Use `vectorplace --help` for the flags supported by this release.
-
-Check the write result. Report pending proposals as pending. For applied edits,
-list the canvas again and match the returned element keys. If a batch is partial,
-report which changes applied and which are pending before attempting another write.
-Do not replay the entire batch, since it can create duplicate elements.
+Use the interactive canvas for group selection, bound connectors, and visual placement that cannot be expressed by these commands.
