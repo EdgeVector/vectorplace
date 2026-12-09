@@ -845,3 +845,38 @@ export function clampResizeBounds(origBounds, handle, dx, dy, kind) {
     h: Math.round(h),
   };
 }
+
+/**
+ * Compute camera (camX, camY, zoom) that fits a world-space content rect inside
+ * the visible viewport using screen-pixel margins so floating dock/header chrome
+ * stays clear without reserving phantom space for closed side rails.
+ */
+export function computeFitCamera(contentBounds, viewportSize, opts = {}) {
+  const b = normalizeRawBounds(contentBounds);
+  const vpW = Math.max(1, Number(viewportSize?.width) || 1);
+  const vpH = Math.max(1, Number(viewportSize?.height) || 1);
+
+  const padLeft = Number.isFinite(opts.padLeft) ? opts.padLeft : 48;
+  const padRight = Number.isFinite(opts.padRight) ? opts.padRight : 48;
+  const padTop = Number.isFinite(opts.padTop) ? opts.padTop : 58;
+  const padBottom = Number.isFinite(opts.padBottom) ? opts.padBottom : 86;
+  const minZoom = Number.isFinite(opts.minZoom) ? opts.minZoom : 0.22;
+  const maxZoom = Number.isFinite(opts.maxZoom) ? opts.maxZoom : 1.0;
+
+  const availW = Math.max(120, vpW - padLeft - padRight);
+  const availH = Math.max(100, vpH - padTop - padBottom);
+  const contentW = Math.max(120, b.width);
+  const contentH = Math.max(80, b.height);
+
+  const rawZoom = Math.min(availW / contentW, availH / contentH);
+  const zoom = Math.max(minZoom, Math.min(maxZoom, rawZoom));
+
+  const centerScreenX = padLeft + availW / 2;
+  const centerScreenY = padTop + availH / 2;
+
+  return {
+    camX: b.cx - centerScreenX / zoom,
+    camY: b.cy - centerScreenY / zoom,
+    zoom,
+  };
+}

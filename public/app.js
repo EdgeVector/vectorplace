@@ -11,6 +11,7 @@ import { createModals } from './modals.js';
 import {
   chooseBestPorts,
   clampResizeBounds,
+  computeFitCamera,
   computeMarqueeSelection,
   computeSnapGuides,
   findNearestPort,
@@ -80,10 +81,25 @@ const CARD_STATUS_META = {
 
 const STALE_CARD_MS = 5 * 60 * 1000;
 
+function resolveCardStatusMetaKey(raw) {
+  const clean = String(raw || '').trim().toLowerCase();
+  if (clean === 'healthy' || clean === 'ok' || clean === 'up') return 'healthy';
+  if (clean === 'warn' || clean === 'warning') return 'warn';
+  if (clean === 'degraded' || clean === 'error' || clean === 'down' || clean === 'critical') return 'degraded';
+  if (clean === 'neutral' || clean === 'unknown' || clean === 'none') return 'neutral';
+  return 'healthy';
+}
+
+function normalizeCardStatus(item) {
+  const meta = getElementMeta(item);
+  const key = resolveCardStatusMetaKey(meta?.status);
+  return key === 'neutral' ? 'unknown' : key;
+}
+
 function isCardStale(item) {
   const meta = getElementMeta(item);
   if (!meta) return false;
-  const s = CARD_STATUS_META[meta.status] ? meta.status : 'healthy';
+  const s = resolveCardStatusMetaKey(meta.status);
   if (s === 'neutral') return false;
   if (!String(meta.metric || '').trim()) return false;
   const ts = Number(meta.updated_ms || 0);
@@ -95,6 +111,14 @@ const MUTATION_TOOLS = new Set([
   'pen', 'rect', 'circle', 'arrow', 'text', 'stamp', 'sticky', 'card', 'frame', 'pin',
 ]);
 const STYLE_BAR_TOOLS = new Set(['pen', 'rect', 'circle', 'arrow', 'text', 'stamp', 'frame']);
+const SECONDARY_TOOLS = new Set(['pen', 'rect', 'circle', 'text', 'stamp']);
+const TOOL_SHORTCUT_KEYS = {
+  pen: 'P',
+  rect: 'R',
+  circle: 'C',
+  text: 'T',
+  stamp: 'S',
+};
 
 // ============================================================================
 // APPLICATION STATE
@@ -120,13 +144,20 @@ const state = {
 
   // Workspace Surface & Navigation
   theme: 'dark',               // 'dark' (Warm Graphite) | 'light' (Warm Paper)
-  lens: 'arch',                // 'arch' | 'status' | 'reviews' | 'tiles'
+  lens: 'arch',                // 'arch' | 'status' | 'reviews'
+  tilesOverlay: false,         // independent LastDB spatial tile grid overlay
+  activeStatusFilter: null,    // null | 'healthy' | 'warn' | 'degraded' | 'unknown' | 'stale'
   railCollapsed: false,
   railTab: 'outline',          // 'outline' | 'blueprint'
+  railOutlineWidth: null,      // custom drag-resized width (px) for outline tab
+  railBlueprintWidth: null,    // custom drag-resized width (px) for blueprint tab
+  railResizing: null,
   blueprintDirty: false,
   reviewsDrawerOpen: false,
   reviewFilter: 'open',        // 'open' | 'resolved' | 'all'
   inspectorOpen: false,
+  inspectorClosedId: null,     // element_id manually closed via #insp-close (avoid fighting user)
+  pendingCardClickId: null,    // single-click card candidate for auto-opening inspector on pointerup
   presenting: false,
   presentIndex: 0,
 
@@ -243,12 +274,14 @@ const syncBtn = document.getElementById('sync-btn');
 const syncDot = document.getElementById('sync-dot');
 const countLabel = document.getElementById('count-label');
 const btnPalette = document.getElementById('btn-palette');
+const btnToggleTiles = document.getElementById('btn-toggle-tiles');
 const btnTheme = document.getElementById('btn-theme');
 const btnPresent = document.getElementById('btn-present');
 const btnShare = document.getElementById('btn-share');
 
 // Left Rail
 const leftRail = document.getElementById('left-rail');
+const railResizer = document.getElementById('rail-resizer');
 const railOutlinePane = document.getElementById('rail-outline');
 const railBlueprintPane = document.getElementById('rail-blueprint');
 const btnRailNewFrame = document.getElementById('btn-rail-new-frame');
@@ -317,6 +350,14 @@ const selDupBtn = document.getElementById('sel-dup-btn');
 const selSvgBtn = document.getElementById('sel-svg-btn');
 const selDelBtn = document.getElementById('sel-del-btn');
 const selInspectBtn = document.getElementById('sel-inspect-btn');
+const selMoreBtn = document.getElementById('sel-more-btn');
+const selMorePopover = document.getElementById('sel-more-popover');
+
+// Bottom Dock Shapes Flyout
+const toolShapesBtn = document.getElementById('tool-shapes-btn');
+const toolShapesIcon = document.getElementById('tool-shapes-icon');
+const toolShapesKey = document.getElementById('tool-shapes-key');
+const shapesFlyout = document.getElementById('shapes-flyout');
 
 // Status, Welcome, Style Bar, Replay, Stamp, Presentation
 const statusBanner = document.getElementById('status-banner');
@@ -529,15 +570,131 @@ function getPrimarySelected() {
   return list.length === 1 ? list[0] : null;
 }
 
+function compareFramesNatural(a, b) {
+  const titleA = String(getElementMeta(a)?.title || a.element_title || '').trim();
+  const titleB = String(getElementMeta(b)?.title || b.element_title || '').trim();
+  const cmp = titleA.localeCompare(titleB, undefined, { numeric: true, sensitivity: 'base' });
+  if (cmp !== 0) return cmp;
+  return (a.created_ms || 0) - (b.created_ms || 0);
+}
+
 function getOrderedFrames() {
   const frames = visibleElementsOrdered().filter(isFrameElement);
-  frames.sort(
-    (a, b) =>
-      Math.round(a.bounds_top / 120) - Math.round(b.bounds_top / 120) ||
-      a.bounds_left - b.bounds_left ||
-      a.created_ms - b.created_ms,
-  );
+  frames.sort(compareFramesNatural);
   return frames;
+}
+
+function hideHoverPill() {
+  if (!hoverPill) return;
+  hoverPill.classList.add('hidden');
+}
+
+function positionHoverPill(clientX, clientY) {
+  if (!hoverPill || !viewport) return false;
+  const vpRect = viewport.getBoundingClientRect();
+  if (
+    vpRect.width <= 0 ||
+    vpRect.height <= 0 ||
+    clientX < vpRect.left ||
+    clientX > vpRect.right ||
+    clientY < vpRect.top ||
+    clientY > vpRect.bottom
+  ) {
+    hideHoverPill();
+    return false;
+  }
+
+  hoverPill.classList.remove('hidden');
+  const pillRect = hoverPill.getBoundingClientRect();
+  const margin = 10;
+  const pillW = pillRect.width || 160;
+  const pillH = pillRect.height || 26;
+
+  // .hover-pill uses `position: fixed; transform: translate(-50%, -100%)`
+  const minLeft = vpRect.left + margin + pillW / 2;
+  const maxLeft = vpRect.right - margin - pillW / 2;
+  const clampedLeft =
+    minLeft <= maxLeft
+      ? Math.max(minLeft, Math.min(maxLeft, clientX))
+      : vpRect.left + vpRect.width / 2;
+
+  const minTop = vpRect.top + margin + pillH;
+  const maxTop = vpRect.bottom - margin;
+  let desiredTop = clientY - 14;
+  if (desiredTop < minTop) {
+    desiredTop = clientY + 22 + pillH;
+  }
+  const clampedTop =
+    minTop <= maxTop
+      ? Math.max(minTop, Math.min(maxTop, desiredTop))
+      : vpRect.top + vpRect.height / 2;
+
+  hoverPill.style.left = `${Math.round(clampedLeft)}px`;
+  hoverPill.style.top = `${Math.round(clampedTop)}px`;
+  return true;
+}
+
+async function copyPlainText(text) {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below.
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function shellQuote(val) {
+  return `"${String(val ?? '').replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+}
+
+function buildCliCommandForElement(item) {
+  if (!item) return '';
+  const meta = getElementMeta(item) || {};
+  const id = meta.node_id || item.element_id || '';
+  if (isCardElement(item)) {
+    const parts = ['vectorplace card'];
+    if (id) parts.push(`--id ${id}`);
+    const title = meta.title || item.element_title || '';
+    if (title) parts.push(`--title ${shellQuote(title)}`);
+    const status = resolveCardStatusMetaKey(meta.status);
+    parts.push(`--status ${status}`);
+    if (meta.metric) parts.push(`--metric ${shellQuote(meta.metric)}`);
+    if (meta.subtitle) parts.push(`--subtitle ${shellQuote(meta.subtitle)}`);
+    return parts.join(' ');
+  }
+  const parts = ['vectorplace update'];
+  if (id) parts.push(`--id ${id}`);
+  if (isStickyElement(item)) {
+    if (meta.title) parts.push(`--title ${shellQuote(meta.title)}`);
+    if (meta.body) parts.push(`--text ${shellQuote(meta.body)}`);
+  } else if (isFrameElement(item)) {
+    const title = meta.title || item.element_title || '';
+    if (title) parts.push(`--title ${shellQuote(title)}`);
+  } else if (isPinElement(item)) {
+    parts.push(`--reply ${shellQuote('...')}`);
+    if (!isPinResolved(item)) parts.push('--resolve');
+  } else if (meta.label) {
+    parts.push(`--label ${shellQuote(meta.label)}`);
+  } else {
+    parts.push(`--x ${Math.round(item.bounds_left)} --y ${Math.round(item.bounds_top)}`);
+  }
+  return parts.join(' ');
 }
 
 function authorColor(key) {
@@ -851,11 +1008,29 @@ function toggleTheme() {
   applyTheme(state.theme === 'light' ? 'dark' : 'light', true);
 }
 
+function applyRailWidthForTab() {
+  if (!leftRail) return;
+  const isBp = state.railTab === 'blueprint';
+  leftRail.classList.toggle('blueprint-wide', isBp);
+  if (state.railCollapsed) {
+    leftRail.style.width = '';
+    return;
+  }
+  const custom = isBp ? state.railBlueprintWidth : state.railOutlineWidth;
+  if (Number.isFinite(custom) && custom >= 240 && custom <= 520) {
+    leftRail.style.width = `${Math.round(custom)}px`;
+  } else {
+    leftRail.style.width = '';
+  }
+}
+
 function applyRailCollapsed(collapsed, persist = true) {
+  hideHoverPill();
   state.railCollapsed = Boolean(collapsed);
-  leftRail.classList.toggle('collapsed', state.railCollapsed);
-  btnToggleRail.classList.toggle('active', !state.railCollapsed);
-  btnToggleRail.setAttribute('aria-pressed', String(!state.railCollapsed));
+  leftRail?.classList.toggle('collapsed', state.railCollapsed);
+  applyRailWidthForTab();
+  btnToggleRail?.classList.toggle('active', !state.railCollapsed);
+  btnToggleRail?.setAttribute('aria-pressed', String(!state.railCollapsed));
   if (persist) {
     try {
       localStorage.setItem('vectorplace.railCollapsed', state.railCollapsed ? '1' : '0');
@@ -874,25 +1049,53 @@ function toggleRail() {
 }
 
 function setRailTab(tab) {
+  hideHoverPill();
   state.railTab = tab === 'blueprint' ? 'blueprint' : 'outline';
-  for (const btn of leftRail.querySelectorAll('.rail-tab')) {
-    const active = btn.dataset.railTab === state.railTab;
-    btn.classList.toggle('active', active);
-    btn.setAttribute('aria-selected', String(active));
+  if (leftRail) {
+    for (const btn of leftRail.querySelectorAll('.rail-tab')) {
+      const active = btn.dataset.railTab === state.railTab;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', String(active));
+    }
   }
-  railOutlinePane.classList.toggle('hidden', state.railTab !== 'outline');
-  railBlueprintPane.classList.toggle('hidden', state.railTab !== 'blueprint');
+  railOutlinePane?.classList.toggle('hidden', state.railTab !== 'outline');
+  railBlueprintPane?.classList.toggle('hidden', state.railTab !== 'blueprint');
+  applyRailWidthForTab();
   if (state.railTab === 'blueprint') {
     if (!state.blueprintDirty || !bpMermaidInput.value.trim()) {
       syncBlueprintFromCanvas(false);
     }
     renderBlueprintActivity();
   }
+  setTimeout(() => {
+    updateCameraTransform();
+    positionSelectionBar();
+  }, 190);
+}
+
+function setTilesOverlay(enabled) {
+  hideHoverPill();
+  state.tilesOverlay = Boolean(enabled);
+  document.body.classList.toggle('tiles-overlay', state.tilesOverlay);
+  if (btnToggleTiles) {
+    btnToggleTiles.classList.toggle('active', state.tilesOverlay);
+    btnToggleTiles.setAttribute('aria-pressed', String(state.tilesOverlay));
+  }
+  renderTileGrid();
+  renderOutlineRail();
+}
+
+function toggleTilesOverlay() {
+  setTilesOverlay(!state.tilesOverlay);
 }
 
 function openReviewsDrawer() {
+  hideHoverPill();
+  if (state.inspectorOpen) {
+    closeInspector(false);
+  }
   state.reviewsDrawerOpen = true;
-  reviewsDrawer.classList.remove('hidden');
+  reviewsDrawer?.classList.remove('hidden');
   renderReviewsDrawer();
   setTimeout(() => {
     updateCameraTransform();
@@ -901,27 +1104,99 @@ function openReviewsDrawer() {
 }
 
 function closeReviewsDrawer() {
+  const wasOpen = state.reviewsDrawerOpen;
+  hideHoverPill();
   state.reviewsDrawerOpen = false;
-  reviewsDrawer.classList.add('hidden');
+  reviewsDrawer?.classList.add('hidden');
+  if (wasOpen) {
+    setTimeout(() => {
+      updateCameraTransform();
+      positionSelectionBar();
+    }, 30);
+  }
+}
+
+function openInspector(item = null) {
+  hideHoverPill();
+  if (item && item.element_id) {
+    if (state.selectedIds.size !== 1 || !state.selectedIds.has(item.element_id)) {
+      state.selectedIds = new Set([item.element_id]);
+    }
+  }
+  const primary = getPrimarySelected();
+  if (!primary || state.presenting) {
+    closeInspector(false);
+    return;
+  }
+  if (state.reviewsDrawerOpen) {
+    closeReviewsDrawer();
+  }
+  state.inspectorOpen = true;
+  state.inspectorClosedId = null;
+  selInspectBtn?.classList.add('active');
+  updateInspector();
   setTimeout(() => {
     updateCameraTransform();
     positionSelectionBar();
   }, 30);
 }
 
-function setLens(lens) {
-  const valid = ['arch', 'status', 'reviews', 'tiles'];
-  const next = valid.includes(lens) ? lens : 'arch';
-  state.lens = next;
+function closeInspector(manual = false) {
+  const wasOpen = state.inspectorOpen;
+  hideHoverPill();
+  if (manual) {
+    const primary = getPrimarySelected();
+    state.inspectorClosedId = primary?.element_id || '__closed__';
+  } else {
+    state.inspectorClosedId = null;
+  }
+  state.inspectorOpen = false;
+  selInspectBtn?.classList.remove('active');
+  inspector?.classList.add('hidden');
+  if (wasOpen) {
+    setTimeout(() => {
+      updateCameraTransform();
+      positionSelectionBar();
+    }, 30);
+  }
+}
 
-  for (const btn of lensSwitcher.querySelectorAll('.lens-btn')) {
-    const active = btn.dataset.lens === next;
-    btn.classList.toggle('active', active);
-    btn.setAttribute('aria-selected', String(active));
+function setLens(lens) {
+  hideHoverPill();
+  if (lens === 'tiles') {
+    // Backwards compatibility: enable independent spatial tiles overlay without breaking active lens
+    setTilesOverlay(true);
+    return;
   }
 
+  const valid = ['arch', 'status', 'reviews'];
+  const prev = state.lens;
+  const next = valid.includes(lens) ? lens : 'arch';
+  state.lens = next;
+  document.body.dataset.lens = next;
+  document.body.classList.toggle('lens-arch', next === 'arch');
+  document.body.classList.toggle('lens-status', next === 'status');
+  document.body.classList.toggle('lens-reviews', next === 'reviews');
+
+  if (lensSwitcher) {
+    for (const btn of lensSwitcher.querySelectorAll('.lens-btn')) {
+      const active = btn.dataset.lens === next;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', String(active));
+    }
+  }
+
+  // Clear status filter when leaving Live Status lens
+  if (prev === 'status' && next !== 'status' && state.activeStatusFilter) {
+    state.activeStatusFilter = null;
+  }
+
+  // Clean right-drawer lifecycle across lenses
   if (next === 'reviews' && !state.presenting) {
+    if (state.inspectorOpen) closeInspector(false);
     openReviewsDrawer();
+  } else if (prev === 'reviews' || state.reviewsDrawerOpen) {
+    closeReviewsDrawer();
   }
 
   renderTileGrid();
@@ -1104,7 +1379,20 @@ function focusWorldPoint(cx, cy, targetZoom = null, animate = true) {
 }
 
 function animateCameraToRect(x, y, w, h, pad = 96, animate = true) {
-  const rect = svg.getBoundingClientRect();
+  const rect = viewport ? viewport.getBoundingClientRect() : svg.getBoundingClientRect();
+  if (pad && typeof pad === 'object') {
+    const fit = computeFitCamera({ left: x, top: y, width: w, height: h }, rect, pad);
+    if (animate) {
+      animateCameraTo(fit.camX, fit.camY, fit.zoom);
+    } else {
+      cancelCameraAnimation();
+      state.zoom = fit.zoom;
+      state.camX = fit.camX;
+      state.camY = fit.camY;
+      updateCameraTransform();
+    }
+    return;
+  }
   const targetW = Math.max(200, w + pad * 2);
   const targetH = Math.max(160, h + pad * 2);
   const nextZoom = Math.max(0.22, Math.min(1.4, Math.min(rect.width / targetW, rect.height / targetH)));
@@ -1112,8 +1400,8 @@ function animateCameraToRect(x, y, w, h, pad = 96, animate = true) {
 }
 
 function fitToContent(animate = true) {
+  hideHoverPill();
   const visible = visibleElementsOrdered();
-  const rect = svg.getBoundingClientRect();
   if (visible.length === 0) {
     focusWorldPoint(256, 180, 1, animate);
     return;
@@ -1128,12 +1416,37 @@ function fitToContent(animate = true) {
       maxY = Math.max(maxY, pc.cy + 20);
       continue;
     }
+    if (isBoundArrow(item) && state.connectorBounds.has(item.element_id)) {
+      const cb = state.connectorBounds.get(item.element_id);
+      minX = Math.min(minX, cb.left);
+      minY = Math.min(minY, cb.top);
+      maxX = Math.max(maxX, cb.right);
+      maxY = Math.max(maxY, cb.bottom);
+      continue;
+    }
     minX = Math.min(minX, item.bounds_left);
     minY = Math.min(minY, item.bounds_top);
     maxX = Math.max(maxX, item.bounds_left + item.bounds_width);
     maxY = Math.max(maxY, item.bounds_top + item.bounds_height);
   }
-  animateCameraToRect(minX, minY, maxX - minX, maxY - minY, 120, animate);
+  const hasTopBar =
+    (liveStatusBar && !liveStatusBar.classList.contains('hidden')) ||
+    (statusBanner && !statusBanner.classList.contains('hidden'));
+  animateCameraToRect(
+    minX,
+    minY,
+    maxX - minX,
+    maxY - minY,
+    {
+      padLeft: 48,
+      padRight: 48,
+      padTop: hasTopBar ? 68 : 56,
+      padBottom: 84,
+      minZoom: 0.22,
+      maxZoom: 1.0,
+    },
+    animate,
+  );
 }
 
 function zoomAt(factor, clientX, clientY) {
@@ -1152,7 +1465,7 @@ function zoomAt(factor, clientX, clientY) {
 
 function renderTileGrid() {
   tileGridLayer.replaceChildren();
-  if (state.lens !== 'tiles') return;
+  if (!state.tilesOverlay && state.lens !== 'tiles') return;
 
   const rect = svg.getBoundingClientRect();
   const ts = state.config.tile_size || 1024;
@@ -1168,10 +1481,26 @@ function renderTileGrid() {
 
   if ((c1 - c0) * (r1 - r0) > 140) return;
 
-  // Count visible elements per tile_key
+  const visible = visibleElementsOrdered();
+  const isLight = state.theme === 'light';
+
+  // Count visible elements per tile_key and gather frame header & foreground rects for anti-collision
   const tileCounts = new Map();
-  for (const item of visibleElementsOrdered()) {
+  const frameHeaderRects = [];
+  const foregroundRects = [];
+  for (const item of visible) {
     tileCounts.set(item.tile_key, (tileCounts.get(item.tile_key) || 0) + 1);
+    const b = getLiveBounds(item);
+    if (isFrameElement(item)) {
+      frameHeaderRects.push({
+        left: b.left - 6,
+        right: b.right + 6,
+        top: b.top - 28,
+        bottom: b.top + 46,
+      });
+    } else if (!isArrowElement(item) && !isPinElement(item)) {
+      foregroundRects.push(b);
+    }
   }
 
   for (let c = c0; c <= c1; c++) {
@@ -1185,34 +1514,53 @@ function renderTileGrid() {
         el('rect', { x, y, width: ts, height: ts, class: 'tile-rect' }),
       );
 
-      const lbl = el('text', { x: x + 14, y: y + 24, class: 'tile-text' });
-      lbl.textContent = count > 0 ? `${tk} · ${count} ${count === 1 ? 'record' : 'records'}` : tk;
-      tileGridLayer.appendChild(lbl);
+      const labelText = count > 0 ? `${tk} · ${count} ${count === 1 ? 'record' : 'records'}` : tk;
+      const pillW = Math.round(labelText.length * 6.8 + 18);
+      const pillH = 22;
+      const pad = 10;
 
-      if (count > 0) {
-        const badgeText = String(count);
-        const bw = Math.max(24, badgeText.length * 8 + 14);
-        tileGridLayer.appendChild(
-          el('rect', {
-            x: x + ts - bw - 12,
-            y: y + 10,
-            width: bw,
-            height: 20,
-            rx: 10,
-            fill: state.theme === 'light' ? 'rgba(2, 132, 199, 0.14)' : 'rgba(56, 189, 248, 0.16)',
-            stroke: state.theme === 'light' ? 'rgba(2, 132, 199, 0.36)' : 'rgba(56, 189, 248, 0.42)',
-            'stroke-width': 1,
-          }),
-        );
-        const bText = el('text', {
-          x: x + ts - bw / 2 - 12,
-          y: y + 24,
-          'text-anchor': 'middle',
-          class: 'tile-text',
-        });
-        bText.textContent = badgeText;
-        tileGridLayer.appendChild(bText);
+      // Candidate corners inside the tile: prefer top-left, then bottom-left, top-right, bottom-right
+      const candidates = [
+        { corner: 'tl', x: x + pad, y: y + pad, pref: 0 },
+        { corner: 'bl', x: x + pad, y: y + ts - pillH - pad, pref: 10 },
+        { corner: 'tr', x: x + ts - pillW - pad, y: y + pad, pref: 20 },
+        { corner: 'br', x: x + ts - pillW - pad, y: y + ts - pillH - pad, pref: 30 },
+      ];
+
+      let best = candidates[0];
+      let bestScore = Infinity;
+      for (const cand of candidates) {
+        const box = { left: cand.x, top: cand.y, right: cand.x + pillW, bottom: cand.y + pillH };
+        const hitsHeader = frameHeaderRects.some((hdr) => rectsOverlap(box, hdr, 4));
+        const hitsCard = foregroundRects.some((fg) => rectsOverlap(box, fg, 4));
+        const score = (hitsHeader ? 10_000 : 0) + (hitsCard ? 1_000 : 0) + cand.pref;
+        if (score < bestScore) {
+          bestScore = score;
+          best = cand;
+        }
       }
+
+      tileGridLayer.appendChild(
+        el('rect', {
+          x: best.x,
+          y: best.y,
+          width: pillW,
+          height: pillH,
+          rx: 6,
+          class: 'tile-label-pill',
+          fill: isLight ? 'rgba(244, 244, 241, 0.92)' : 'rgba(18, 18, 22, 0.88)',
+          stroke: isLight ? 'rgba(20, 20, 23, 0.22)' : 'rgba(163, 230, 53, 0.34)',
+          'stroke-width': 1,
+        }),
+      );
+
+      const lbl = el('text', {
+        x: best.x + 9,
+        y: best.y + 14.5,
+        class: 'tile-text',
+      });
+      lbl.textContent = labelText;
+      tileGridLayer.appendChild(lbl);
     }
   }
 
@@ -1265,9 +1613,9 @@ function renderReactionChips(g, reactions, w, h, isLight) {
   }
 }
 
-function renderCardVisual(item, g, meta, w, h) {
+function renderCardVisual(item, g, meta, w, h, impactRole = null) {
   const isLight = state.theme === 'light';
-  const statusId = CARD_STATUS_META[meta?.status] ? meta.status : 'healthy';
+  const statusId = resolveCardStatusMetaKey(meta?.status);
   const st = CARD_STATUS_META[statusId];
   const spineColor = isLight ? (st.lightDot || st.dot) : st.dot;
   const title = meta?.title || item.element_title || 'Service';
@@ -1279,8 +1627,8 @@ function renderCardVisual(item, g, meta, w, h) {
   const isSelected = state.selectedIds.has(item.element_id);
   const isStale = statusLens && isCardStale(item);
 
-  // Outer urgency halo ONLY for fresh degraded cards in Live Status lens (healthy stays calm!)
-  if (statusLens && statusId === 'degraded' && !isStale) {
+  // Outer urgency halo for fresh degraded cards in Live Status lens OR active status-filter spotlight
+  if ((statusLens && statusId === 'degraded' && !isStale) || impactRole === 'spotlight') {
     g.appendChild(
       el('rect', {
         x: -4,
@@ -1290,8 +1638,8 @@ function renderCardVisual(item, g, meta, w, h) {
         rx: 13,
         fill: 'none',
         stroke: spineColor,
-        'stroke-width': 2,
-        opacity: 0.55,
+        'stroke-width': impactRole === 'spotlight' ? 2.2 : 2,
+        opacity: impactRole === 'spotlight' ? 0.72 : 0.55,
       }),
     );
   }
@@ -1335,6 +1683,7 @@ function renderCardVisual(item, g, meta, w, h) {
     width: w,
     height: h,
     rx: 10,
+    class: 'card-shell',
     fill: cardFill,
     stroke: cardStroke,
     'stroke-width': cardStrokeWidth,
@@ -1407,14 +1756,14 @@ function renderCardVisual(item, g, meta, w, h) {
   }
 
   // Telemetry metric strip at bottom
-  const stripH = metric ? (h < 92 ? 22 : 28) : 0;
+  const stripH = metric ? (h < 92 ? 24 : 30) : 0;
   const ruleY = metric ? h - stripH : h;
   const headerBottom = 28;
   const bodyBottom = metric ? ruleY - 4 : h - 10;
 
   const maxTitleChars = Math.max(10, Math.floor((w - 28) / 8.3));
   const titleY = subtitle
-    ? Math.max(44, Math.min(bodyBottom - 16, Math.round(headerBottom + (bodyBottom - headerBottom) * 0.36)))
+    ? Math.max(44, Math.min(bodyBottom - 16, Math.round(headerBottom + (bodyBottom - headerBottom) * 0.35)))
     : Math.max(46, Math.min(bodyBottom - 4, Math.round(headerBottom + (bodyBottom - headerBottom) * 0.56)));
 
   const titleEl = el('text', {
@@ -1429,18 +1778,18 @@ function renderCardVisual(item, g, meta, w, h) {
   g.appendChild(titleEl);
 
   if (subtitle && titleY + 14 <= bodyBottom) {
-    const subChars = Math.max(12, Math.floor((w - 28) / 6.9));
-    const maxSubLines = Math.max(1, Math.min(4, Math.floor((bodyBottom - titleY - 2) / 14)));
+    const subChars = Math.max(11, Math.floor((w - 28) / 7.3));
+    const maxSubLines = Math.max(1, Math.min(4, Math.floor((bodyBottom - titleY - 1) / 15)));
     const lines = maxSubLines === 1 ? [truncateText(subtitle, subChars)] : wrapLines(subtitle, subChars, maxSubLines);
-    const subStartY = Math.min(bodyBottom, titleY + (bodyBottom - titleY <= 18 ? 15 : 17));
+    const subStartY = Math.min(bodyBottom, titleY + (bodyBottom - titleY <= 18 ? 15.5 : 17.5));
     for (let i = 0; i < lines.length; i++) {
-      const y = subStartY + i * 14;
+      const y = subStartY + i * 15;
       if (y > bodyBottom) break;
       const subEl = el('text', {
         x: 15,
         y,
-        fill: isLight ? '#6b7280' : '#94a3b8',
-        'font-size': 11,
+        fill: isLight ? '#525866' : '#a1a8b8',
+        'font-size': 12.2,
         'font-family': '-apple-system, BlinkMacSystemFont, "Inter", sans-serif',
         'font-weight': '500',
       });
@@ -1473,18 +1822,19 @@ function renderCardVisual(item, g, meta, w, h) {
         'stroke-width': 1,
       }),
     );
-    const baseMaxMetricChars = Math.max(10, Math.floor((w - 30) / 6.3));
+    const baseMaxMetricChars = Math.max(10, Math.floor((w - 28) / 6.9));
     const maxMetricChars = cardUrl ? Math.max(8, baseMaxMetricChars - 2) : baseMaxMetricChars;
     const mEl = el('text', {
       x: 15,
-      y: metricMidY + 3.5,
+      y: metricMidY + 4,
       fill:
         statusId === 'healthy'
           ? (isLight ? '#15803d' : '#86efac')
           : (isLight ? st.lightText : st.darkText),
-      'font-size': 10.5,
+      'font-size': 11.8,
       'font-family': 'ui-monospace, "SF Mono", Menlo, monospace',
       'font-weight': '600',
+      'letter-spacing': '-0.02em',
     });
     mEl.textContent = truncateText(metric, maxMetricChars);
     g.appendChild(mEl);
@@ -1492,10 +1842,10 @@ function renderCardVisual(item, g, meta, w, h) {
     if (cardUrl) {
       const linkCue = el('text', {
         x: w - 14,
-        y: metricMidY + 3.5,
+        y: metricMidY + 4,
         'text-anchor': 'end',
         fill: isLight ? '#64748b' : '#94a3b8',
-        'font-size': 10.5,
+        'font-size': 11.5,
         'font-family': 'ui-monospace, "SF Mono", Menlo, monospace',
         'font-weight': '700',
         opacity: 0.85,
@@ -1927,11 +2277,80 @@ function resolveBoundArrowGeometry(item, pairOffset = 0) {
   };
 }
 
-function renderConnectors() {
+function computeStatusImpactTrace(ordered) {
+  if (state.lens !== 'status' || !state.activeStatusFilter) return null;
+
+  const filter = state.activeStatusFilter;
+  const matchedCardIds = new Set();
+  const matchedNodeIds = new Set();
+
+  for (const item of ordered) {
+    if (!isCardElement(item)) continue;
+    const stale = isCardStale(item);
+    const matches = filter === 'stale' ? stale : !stale && normalizeCardStatus(item) === filter;
+    if (matches) {
+      matchedCardIds.add(item.element_id);
+      const nodeId = getElementMeta(item)?.node_id;
+      if (nodeId) matchedNodeIds.add(String(nodeId));
+    }
+  }
+
+  const tracedArrowIds = new Set();
+  const neighborCardIds = new Set();
+
+  for (const item of ordered) {
+    if (!isBoundArrow(item)) continue;
+    const meta = getElementMeta(item);
+    if (!meta) continue;
+    const fromEl = meta.from_id ? getElementById(meta.from_id) : null;
+    const toEl = meta.to_id ? getElementById(meta.to_id) : null;
+    const fromMatched =
+      (fromEl && matchedCardIds.has(fromEl.element_id)) ||
+      (meta.from_id && (matchedCardIds.has(String(meta.from_id)) || matchedNodeIds.has(String(meta.from_id))));
+    const toMatched =
+      (toEl && matchedCardIds.has(toEl.element_id)) ||
+      (meta.to_id && (matchedCardIds.has(String(meta.to_id)) || matchedNodeIds.has(String(meta.to_id))));
+
+    if (fromMatched || toMatched) {
+      tracedArrowIds.add(item.element_id);
+      if (fromEl && !matchedCardIds.has(fromEl.element_id)) {
+        neighborCardIds.add(fromEl.element_id);
+      }
+      if (toEl && !matchedCardIds.has(toEl.element_id)) {
+        neighborCardIds.add(toEl.element_id);
+      }
+    }
+  }
+
+  return {
+    filter,
+    matchedCardIds,
+    tracedArrowIds,
+    neighborCardIds,
+  };
+}
+
+function getFilterAccentColor(filter, isLight) {
+  switch (filter) {
+    case 'degraded':
+      return isLight ? '#e11d48' : '#f43f5e';
+    case 'warn':
+    case 'stale':
+      return isLight ? '#d97706' : '#f59e0b';
+    case 'healthy':
+      return isLight ? '#16a34a' : '#22c55e';
+    case 'unknown':
+    default:
+      return isLight ? '#64748b' : '#94a3b8';
+  }
+}
+
+function renderConnectors(impactTrace = undefined) {
   connectorsLayer.replaceChildren();
   state.connectorBounds.clear();
 
   const ordered = activeCanvasElements();
+  const trace = impactTrace === undefined ? computeStatusImpactTrace(ordered) : impactTrace;
   const pinnedTargets = computePinnedTargetIds(ordered);
   const boundItems = ordered.filter(isBoundArrow);
 
@@ -1976,14 +2395,19 @@ function renderConnectors() {
 
     state.connectorBounds.set(item.element_id, resolved.bounds);
     const k = compKey(item.tile_key, item.range_key);
-    const dimmed = shouldDimElement(item, pinnedTargets);
     const isSelected = state.selectedIds.has(item.element_id);
+    const isTraced = Boolean(trace && trace.tracedArrowIds.has(item.element_id));
+    const isTraceDimmed = Boolean(trace && !isTraced);
+    const dimmed = isTraceDimmed || (!trace && shouldDimElement(item, pinnedTargets));
 
-    const g = el('g', {
-      class: `connector-group element-group${dimmed ? ' dimmed' : ''}`,
+    const groupAttrs = {
+      class: `connector-group element-group${isTraced ? ' status-traced' : ''}${isTraceDimmed ? ' status-dimmed' : ''}${dimmed ? ' dimmed' : ''}`,
       'data-key': k,
       'data-id': item.element_id,
-    });
+    };
+    if (isTraced) groupAttrs.opacity = '0.88';
+    else if (isTraceDimmed) groupAttrs.opacity = '0.22';
+    const g = el('g', groupAttrs);
 
     // Fat transparent hit target
     g.appendChild(
@@ -2016,6 +2440,8 @@ function renderConnectors() {
     let strokeColor = resolved.stroke;
     if (isSelected || connectedToSelected) {
       strokeColor = isLight ? '#16a34a' : '#a3e635';
+    } else if (isTraced && trace) {
+      strokeColor = getFilterAccentColor(trace.filter, isLight);
     } else if (state.lens === 'status' && worstEndpointStatus === 'degraded') {
       strokeColor = isLight ? '#e11d48' : '#f43f5e';
     } else if (state.lens === 'status' && worstEndpointStatus === 'warn') {
@@ -2029,12 +2455,12 @@ function renderConnectors() {
       fill: 'none',
       stroke: strokeColor,
       'stroke-width':
-        isSelected || connectedToSelected
-          ? Math.max(2.3, resolved.sw + 0.4)
+        isSelected || connectedToSelected || isTraced
+          ? Math.max(2.4, resolved.sw + 0.45)
           : Math.max(1.6, resolved.sw - 0.3),
       'stroke-linecap': 'round',
       'stroke-linejoin': 'round',
-      class: 'connector-path',
+      class: `connector-path${isTraced ? ' traced' : ''}`,
     };
     if (resolved.dashed) pathAttrs['stroke-dasharray'] = '6 5';
     if (resolved.arrow) pathAttrs['marker-end'] = 'url(#vp-arrow)';
@@ -2066,10 +2492,12 @@ function renderConnectors() {
           fill: isLight ? '#ffffff' : '#191d23',
           stroke: isSelected
             ? (isLight ? '#141417' : '#a3e635')
-            : isLight
-              ? 'rgba(15, 23, 42, 0.16)'
-              : 'rgba(255, 255, 255, 0.14)',
-          'stroke-width': 1,
+            : isTraced
+              ? strokeColor
+              : isLight
+                ? 'rgba(15, 23, 42, 0.16)'
+                : 'rgba(255, 255, 255, 0.14)',
+          'stroke-width': isTraced ? 1.25 : 1,
         }),
       );
       const txt = el('text', {
@@ -2210,7 +2638,7 @@ function renderPins() {
 // MAIN ELEMENT & OVERLAY RENDERERS
 // ============================================================================
 
-function renderElementContent(item, g, w, h) {
+function renderElementContent(item, g, w, h, impactRole = null) {
   const meta = getElementMeta(item);
   if (isFrameElement(item)) {
     renderFrameVisual(item, g, meta, w, h);
@@ -2218,7 +2646,7 @@ function renderElementContent(item, g, w, h) {
   }
   if (isCardElement(item)) {
     g.appendChild(el('rect', { x: -6, y: -6, width: w + 12, height: h + 12, class: 'element-hit' }));
-    renderCardVisual(item, g, meta, w, h);
+    renderCardVisual(item, g, meta, w, h, impactRole);
     return;
   }
   if (isStickyElement(item)) {
@@ -2240,9 +2668,15 @@ function renderElements() {
 
   const ordered = activeCanvasElements();
   const pinnedTargets = computePinnedTargetIds(ordered);
+  const impactTrace = computeStatusImpactTrace(ordered);
 
   // Render connectors first so we know which bound arrows resolved live
-  renderConnectors();
+  renderConnectors(impactTrace);
+
+  // Determine which frames enclose any matched/neighbor card when status filter is active
+  const activeImpactIds = impactTrace
+    ? new Set([...impactTrace.matchedCardIds, ...impactTrace.neighborCardIds])
+    : null;
 
   for (const item of ordered) {
     if (isPinElement(item)) continue;
@@ -2250,17 +2684,61 @@ function renderElements() {
 
     const k = compKey(item.tile_key, item.range_key);
     const frame = isFrameElement(item);
-    const dimmed = shouldDimElement(item, pinnedTargets);
     const lb = getLiveBounds(item);
 
-    const g = el('g', {
-      class: `${frame ? 'element-group frame-group' : 'element-group'}${dimmed ? ' dimmed' : ''}`,
+    let impactRole = null;
+    let extraClass = '';
+    let explicitOpacity = null;
+
+    if (impactTrace) {
+      if (isCardElement(item)) {
+        if (impactTrace.matchedCardIds.has(item.element_id)) {
+          impactRole = 'spotlight';
+          extraClass = ' status-spotlight';
+          explicitOpacity = '1';
+        } else if (impactTrace.neighborCardIds.has(item.element_id)) {
+          impactRole = 'neighbor';
+          extraClass = ' status-neighbor';
+          explicitOpacity = '0.88';
+        } else {
+          impactRole = 'dimmed';
+          extraClass = ' status-dimmed dimmed';
+          explicitOpacity = '0.22';
+        }
+      } else if (frame) {
+        let containsImpact = false;
+        for (const tid of activeImpactIds) {
+          const target = state.elementsById.get(tid);
+          if (!target) continue;
+          const tb = getLiveBounds(target);
+          if (tb.cx >= lb.left && tb.cx <= lb.right && tb.cy >= lb.top && tb.cy <= lb.bottom) {
+            containsImpact = true;
+            break;
+          }
+        }
+        if (!containsImpact) {
+          extraClass = ' status-dimmed';
+          explicitOpacity = '0.45';
+        }
+      } else {
+        extraClass = ' status-dimmed dimmed';
+        explicitOpacity = '0.22';
+      }
+    } else if (shouldDimElement(item, pinnedTargets)) {
+      extraClass = ' dimmed';
+    }
+
+    const groupAttrs = {
+      class: `${frame ? 'element-group frame-group' : 'element-group'}${extraClass}`,
       transform: `translate(${lb.left} ${lb.top})`,
       'data-key': k,
       'data-id': item.element_id,
-    });
+    };
+    if (explicitOpacity !== null) groupAttrs.opacity = explicitOpacity;
 
-    renderElementContent(item, g, lb.width, lb.height);
+    const g = el('g', groupAttrs);
+
+    renderElementContent(item, g, lb.width, lb.height, impactRole);
     if (frame) {
       framesLayer.appendChild(g);
     } else {
@@ -2520,7 +2998,25 @@ function renderSelectionOverlay() {
   }
 }
 
+function closeSelMorePopover() {
+  if (selMorePopover) selMorePopover.classList.add('hidden');
+  if (selMoreBtn) {
+    selMoreBtn.classList.remove('active');
+    selMoreBtn.setAttribute('aria-expanded', 'false');
+  }
+  reactPopover?.classList.add('hidden');
+}
+
+function closeShapesFlyout() {
+  if (shapesFlyout) shapesFlyout.classList.add('hidden');
+  if (toolShapesBtn) {
+    toolShapesBtn.setAttribute('aria-expanded', 'false');
+    toolShapesBtn.classList.remove('open');
+  }
+}
+
 function positionSelectionBar() {
+  if (!selectionBar) return;
   const selected = getSelectedElements();
   const hide =
     selected.length === 0 ||
@@ -2533,13 +3029,14 @@ function positionSelectionBar() {
 
   if (hide) {
     selectionBar.classList.add('hidden');
-    reactPopover.classList.add('hidden');
+    closeSelMorePopover();
     return;
   }
 
   const union = getUnionBounds(selected);
   if (!union) {
     selectionBar.classList.add('hidden');
+    closeSelMorePopover();
     return;
   }
 
@@ -2548,25 +3045,42 @@ function positionSelectionBar() {
   const topCenter = worldToViewportPx(union.cx, union.top);
   const botCenter = worldToViewportPx(union.cx, union.bottom);
 
-  const barW = selectionBar.offsetWidth || 360;
+  const barW = selectionBar.offsetWidth || 320;
+  const barH = selectionBar.offsetHeight || 36;
+  const margin = 12;
   const halfW = barW / 2;
-  const clampedX = Math.max(halfW + 12, Math.min(vpRect.width - halfW - 12, topCenter.x));
+  const minX = Math.min(vpRect.width / 2, halfW + margin);
+  const maxX = Math.max(vpRect.width / 2, vpRect.width - halfW - margin);
+  const clampedX = Math.max(minX, Math.min(maxX, topCenter.x));
 
-  if (topCenter.y >= 64) {
+  const topSafeMin =
+    (liveStatusBar && !liveStatusBar.classList.contains('hidden')) ||
+    (statusBanner && !statusBanner.classList.contains('hidden'))
+      ? 54
+      : 14;
+  const bottomDockReserve = 76;
+  const aboveY = topCenter.y - 14;
+
+  if (aboveY - barH >= topSafeMin) {
+    const clampedTop = Math.max(topSafeMin + barH, Math.min(vpRect.height - bottomDockReserve, aboveY));
     selectionBar.style.left = `${Math.round(clampedX)}px`;
-    selectionBar.style.top = `${Math.round(Math.min(vpRect.height - 90, topCenter.y - 14))}px`;
+    selectionBar.style.top = `${Math.round(clampedTop)}px`;
     selectionBar.style.transform = 'translate(-50%, -100%)';
   } else {
+    const belowY = botCenter.y + 14;
+    const clampedTop = Math.max(topSafeMin, Math.min(vpRect.height - bottomDockReserve - barH, belowY));
     selectionBar.style.left = `${Math.round(clampedX)}px`;
-    selectionBar.style.top = `${Math.round(Math.max(12, Math.min(vpRect.height - 120, botCenter.y + 14)))}px`;
+    selectionBar.style.top = `${Math.round(clampedTop)}px`;
     selectionBar.style.transform = 'translate(-50%, 0)';
   }
 }
 
 function updateSelectionBarContent() {
+  if (!selectionBar) return;
   const selected = getSelectedElements();
   if (selected.length === 0) {
     selectionBar.classList.add('hidden');
+    closeSelMorePopover();
     return;
   }
 
@@ -2574,39 +3088,47 @@ function updateSelectionBarContent() {
   const primaryMeta = primary ? getElementMeta(primary) : null;
   const writable = canMutate();
 
-  // Color dots
-  selColors.replaceChildren();
-  const colorable = selected.filter(isEditableBlock);
-  if (writable && colorable.length > 0) {
-    const palette =
-      primary && isStickyElement(primary)
-        ? modals.STICKY_COLORS
-        : primary && isPinElement(primary)
-          ? modals.PIN_COLORS
-          : modals.BLOCK_COLORS;
-    const currentColor = String(primaryMeta?.color || '').toLowerCase();
-    for (const c of palette) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `sel-color-dot${c.hex.toLowerCase() === currentColor ? ' active' : ''}`;
-      btn.style.background = c.hex;
-      btn.title = c.name;
-      btn.addEventListener('click', () => void patchSelectionColor(c.hex));
-      selColors.appendChild(btn);
+  // Color dots (lives inside #sel-more-popover in compact bar)
+  if (selColors) {
+    selColors.replaceChildren();
+    const colorable = selected.filter(isEditableBlock);
+    if (writable && colorable.length > 0) {
+      const paletteColors =
+        primary && isStickyElement(primary)
+          ? modals.STICKY_COLORS
+          : primary && isPinElement(primary)
+            ? modals.PIN_COLORS
+            : modals.BLOCK_COLORS;
+      const currentColor = String(primaryMeta?.color || '').toLowerCase();
+      for (const c of paletteColors) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `sel-color-dot${c.hex.toLowerCase() === currentColor ? ' active' : ''}`;
+        btn.style.background = c.hex;
+        btn.title = c.name;
+        btn.addEventListener('click', () => {
+          closeSelMorePopover();
+          void patchSelectionColor(c.hex);
+        });
+        selColors.appendChild(btn);
+      }
+      selColors.classList.remove('hidden');
+    } else {
+      selColors.classList.add('hidden');
     }
-    selColors.classList.remove('hidden');
-  } else {
-    selColors.classList.add('hidden');
   }
 
   // Card status + metric controls
   const isSingleCard = Boolean(primary && isCardElement(primary));
-  selCardControls.classList.toggle('hidden', !isSingleCard || !writable);
+  selCardControls?.classList.toggle('hidden', !isSingleCard || !writable);
   if (isSingleCard) {
-    const st = CARD_STATUS_META[primaryMeta?.status] || CARD_STATUS_META.healthy;
-    selStatusDot.style.background = st.dot;
-    selStatusLabel.textContent = st.label;
-    selMetricBtn.textContent = primaryMeta?.metric ? 'Metric' : '+ Metric';
+    const st = CARD_STATUS_META[resolveCardStatusMetaKey(primaryMeta?.status)] || CARD_STATUS_META.healthy;
+    if (selStatusDot) selStatusDot.style.background = st.dot;
+    if (selStatusLabel) selStatusLabel.textContent = st.label;
+  }
+  if (selMetricBtn) {
+    selMetricBtn.classList.toggle('hidden', !isSingleCard || !writable);
+    selMetricBtn.textContent = primaryMeta?.metric ? 'Edit Metric' : '+ Metric';
   }
 
   // One-click drill-down URL button (also available on read-only replicas)
@@ -2627,34 +3149,34 @@ function updateSelectionBarContent() {
   const canConnectFrom = Boolean(
     primary && writable && !isPinElement(primary) && !isArrowElement(primary) && !isFrameElement(primary),
   );
-  selConnectBtn.classList.toggle('hidden', !canConnectFrom);
-  selConnectBtn.classList.toggle('active', Boolean(primary && state.connectFromId === primary.element_id));
+  selConnectBtn?.classList.toggle('hidden', !canConnectFrom);
+  selConnectBtn?.classList.toggle('active', Boolean(primary && state.connectFromId === primary.element_id));
 
   const canAttachPin = Boolean(
     primary && writable && !isPinElement(primary) && !isArrowElement(primary) && !isFrameElement(primary),
   );
-  selPinBtn.classList.toggle('hidden', !canAttachPin);
+  selPinBtn?.classList.toggle('hidden', !canAttachPin);
 
   // Reactions / Frame Rubber-Stamp Sign-Off (Cards, Stickies & Frames)
   const canReact = Boolean(
     primary && writable && (isCardElement(primary) || isStickyElement(primary) || isFrameElement(primary)),
   );
-  selReactBtn.parentElement.classList.toggle('hidden', !canReact);
-  if (canReact) {
+  selReactBtn?.parentElement?.classList.toggle('hidden', !canReact);
+  if (canReact && selReactBtn) {
     selReactBtn.title = isFrameElement(primary)
       ? 'Add ✓ Approved rubber stamp or reaction to frame'
       : 'Add micro-reaction';
   }
-  if (!canReact) reactPopover.classList.add('hidden');
+  if (!canReact) reactPopover?.classList.add('hidden');
 
   // Edit / Dup / SVG / Del / Inspect
-  selEditBtn.classList.toggle('hidden', !(primary && isEditableBlock(primary) && writable));
-  selDupBtn.classList.toggle('hidden', !writable);
-  selDelBtn.classList.toggle('hidden', !writable);
-  selDelBtn.textContent = selected.length > 1 ? `Del (${selected.length})` : 'Del';
-  selSvgBtn.textContent = primary && isFrameElement(primary) ? 'Frame SVG' : 'SVG';
-  selInspectBtn.classList.toggle('hidden', !primary);
-  selInspectBtn.classList.toggle('active', Boolean(primary && state.inspectorOpen));
+  selEditBtn?.classList.toggle('hidden', !(primary && isEditableBlock(primary) && writable));
+  selDupBtn?.classList.toggle('hidden', !writable);
+  selDelBtn?.classList.toggle('hidden', !writable);
+  if (selDelBtn) selDelBtn.textContent = selected.length > 1 ? `Delete (${selected.length})` : 'Delete';
+  if (selSvgBtn) selSvgBtn.textContent = primary && isFrameElement(primary) ? 'Frame SVG' : 'Copy SVG';
+  selInspectBtn?.classList.toggle('hidden', !primary);
+  selInspectBtn?.classList.toggle('active', Boolean(primary && state.inspectorOpen));
 
   // Hide orphan/adjacent separators cleanly
   let prevWasVisibleItem = false;
@@ -2681,39 +3203,243 @@ function updateSelectionBarContent() {
 function updateInspector() {
   const primary = getPrimarySelected();
   if (!primary || !state.inspectorOpen || state.presenting) {
-    inspector.classList.add('hidden');
+    inspector?.classList.add('hidden');
+    selInspectBtn?.classList.remove('active');
     return;
   }
 
-  helpPopover.classList.add('hidden');
-  inspector.classList.remove('hidden');
+  helpPopover?.classList.add('hidden');
+  inspector?.classList.remove('hidden');
+  selInspectBtn?.classList.add('active');
 
   const meta = getElementMeta(primary);
   const frame = isFrameElement(primary);
+  const isCard = isCardElement(primary);
+  const writable = canMutate();
   const displayKind = meta?.block || primary.element_kind;
-  document.getElementById('insp-kind').textContent = displayKind;
-  document.getElementById('insp-size').textContent = formatBytes(primary.byte_size);
-  document.getElementById('insp-title').textContent =
-    getElementDisplayLabel(primary) || `${displayKind} (${primary.primitives.length} ops)`;
 
+  const setText = (id, val) => {
+    const node = document.getElementById(id);
+    if (node) node.textContent = val;
+  };
+
+  setText('insp-kind', displayKind);
+  setText('insp-size', formatBytes(primary.byte_size));
+  setText('insp-title', getElementDisplayLabel(primary) || `${displayKind} (${primary.primitives.length} ops)`);
+
+  // Subtitle / summary line
+  const inspSubtitle = document.getElementById('insp-subtitle');
+  if (inspSubtitle) {
+    const subText = meta?.subtitle || (isStickyElement(primary) ? meta?.body || '' : '');
+    if (subText) {
+      inspSubtitle.textContent = subText;
+      inspSubtitle.classList.remove('hidden');
+    } else {
+      inspSubtitle.textContent = '';
+      inspSubtitle.classList.add('hidden');
+    }
+  }
+
+  // Interactive Health Status pills (Service Cards)
+  const inspStatusSection = document.getElementById('insp-status-section');
+  const inspStatusPills = document.getElementById('insp-status-pills');
+  if (inspStatusSection && inspStatusPills) {
+    inspStatusSection.classList.toggle('hidden', !isCard);
+    if (isCard) {
+      inspStatusPills.replaceChildren();
+      const curStatus = resolveCardStatusMetaKey(meta?.status);
+      for (const stId of CARD_STATUS_ORDER) {
+        const st = CARD_STATUS_META[stId];
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `insp-status-pill status-pill-btn ${stId}${curStatus === stId ? ' active' : ''}`;
+        btn.dataset.status = stId;
+        btn.disabled = !writable;
+        btn.title = writable ? `Set status to ${st.label}` : `Status: ${st.label}`;
+        const dot = document.createElement('span');
+        dot.className = 'status-pill-dot';
+        dot.style.background = st.dot;
+        const lbl = document.createElement('span');
+        lbl.textContent = st.label;
+        btn.appendChild(dot);
+        btn.appendChild(lbl);
+        if (writable) {
+          btn.addEventListener('click', () => {
+            if (curStatus === stId) return;
+            void patchElementBlock(primary, { status: stId }, `Status → ${st.label}`);
+          });
+        }
+        inspStatusPills.appendChild(btn);
+      }
+    }
+  }
+
+  // Live Metric section (Service Cards)
+  const inspMetricSection = document.getElementById('insp-metric-section');
+  const inspMetricValue = document.getElementById('insp-metric-value');
+  const inspMetricEdit = document.getElementById('insp-metric-edit');
+  if (inspMetricSection) {
+    inspMetricSection.classList.toggle('hidden', !isCard);
+    if (isCard) {
+      const metricStr = String(meta?.metric || '').trim();
+      if (inspMetricValue) {
+        inspMetricValue.textContent = metricStr || 'No metric set';
+        inspMetricValue.classList.toggle('muted-hint', !metricStr);
+      }
+      if (inspMetricEdit) {
+        inspMetricEdit.classList.toggle('hidden', !writable);
+        inspMetricEdit.disabled = !writable;
+      }
+    }
+  }
+
+  // External Link section (Service Cards)
+  const safeUrl = isCard ? safeExternalUrl(meta?.url) : '';
+  const inspLinkSection = document.getElementById('insp-link-section');
+  const inspLinkAnchor = document.getElementById('insp-link-anchor');
+  if (inspLinkSection && inspLinkAnchor) {
+    if (safeUrl) {
+      inspLinkAnchor.href = safeUrl;
+      inspLinkAnchor.textContent = `${safeUrl.replace(/^https?:\/\//i, '')} ↗`;
+      inspLinkAnchor.title = safeUrl;
+      inspLinkSection.classList.remove('hidden');
+    } else {
+      inspLinkAnchor.removeAttribute('href');
+      inspLinkAnchor.textContent = '';
+      inspLinkAnchor.title = '';
+      inspLinkSection.classList.add('hidden');
+    }
+  }
+
+  // Upstream / Downstream Connections & Impact section
+  const inspConnectionsSection = document.getElementById('insp-connections-section');
+  const inspIncomingWrap = document.getElementById('insp-incoming-wrap');
+  const inspIncomingList = document.getElementById('insp-incoming-list');
+  const inspOutgoingWrap = document.getElementById('insp-outgoing-wrap');
+  const inspOutgoingList = document.getElementById('insp-outgoing-list');
+  if (inspConnectionsSection && (inspIncomingList || inspOutgoingList)) {
+    const incoming = [];
+    const outgoing = [];
+    if (!isArrowElement(primary) && !isPinElement(primary) && !frame) {
+      for (const cand of visibleElementsOrdered()) {
+        if (!isBoundArrow(cand)) continue;
+        const am = getElementMeta(cand);
+        if (!am) continue;
+        const fromEl = am.from_id ? getElementById(am.from_id) : null;
+        const toEl = am.to_id ? getElementById(am.to_id) : null;
+        if (toEl && toEl.element_id === primary.element_id && fromEl && fromEl.element_id !== primary.element_id) {
+          incoming.push({ target: fromEl, label: am.label || '' });
+        }
+        if (fromEl && fromEl.element_id === primary.element_id && toEl && toEl.element_id !== primary.element_id) {
+          outgoing.push({ target: toEl, label: am.label || '' });
+        }
+      }
+    }
+    const hasConnections = incoming.length > 0 || outgoing.length > 0;
+    inspConnectionsSection.classList.toggle('hidden', !hasConnections);
+
+    const renderConnList = (wrapEl, listEl, entries, arrowSym) => {
+      if (!listEl) return;
+      listEl.replaceChildren();
+      const groupWrap = wrapEl || listEl.closest?.('.insp-conn-group');
+      groupWrap?.classList.toggle('hidden', entries.length === 0);
+      for (const entry of entries) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'insp-conn-chip';
+        const targetTitle = getElementDisplayLabel(entry.target);
+        const nameSpan = document.createElement('span');
+        nameSpan.textContent = `${arrowSym} ${targetTitle}`;
+        chip.appendChild(nameSpan);
+        if (entry.label) {
+          const lblSpan = document.createElement('span');
+          lblSpan.className = 'insp-conn-label';
+          lblSpan.textContent = `· ${entry.label}`;
+          chip.appendChild(lblSpan);
+        }
+        chip.title = `Select and pan to ${targetTitle}`;
+        chip.addEventListener('click', () => {
+          state.inspectorClosedId = null;
+          jumpToElement(entry.target);
+          if (state.inspectorOpen) updateInspector();
+        });
+        listEl.appendChild(chip);
+      }
+    };
+    renderConnList(inspIncomingWrap, inspIncomingList, incoming, '←');
+    renderConnList(inspOutgoingWrap, inspOutgoingList, outgoing, '→');
+  }
+
+  // Review Pins summary & quick add
+  const inspPinsSection = document.getElementById('insp-pins-section');
+  const inspPinsSummary = document.getElementById('insp-pins-summary');
+  const inspAddPin = document.getElementById('insp-add-pin');
+  const canAttachPins = !isPinElement(primary) && !isArrowElement(primary) && !frame;
+  if (inspPinsSection) {
+    inspPinsSection.classList.toggle('hidden', !canAttachPins);
+    if (canAttachPins) {
+      const attached = visibleElementsOrdered().filter((it) => {
+        if (!isPinElement(it)) return false;
+        const pm = getElementMeta(it);
+        if (!pm?.target_id) return false;
+        const tgt = getElementById(pm.target_id);
+        return tgt?.element_id === primary.element_id || String(pm.target_id) === primary.element_id;
+      });
+      const openCount = attached.filter((p) => !isPinResolved(p)).length;
+      if (inspPinsSummary) {
+        inspPinsSummary.textContent =
+          attached.length === 0
+            ? '0 review pins'
+            : `${openCount} open · ${attached.length} review pin${attached.length === 1 ? '' : 's'}`;
+      }
+      if (inspAddPin) {
+        inspAddPin.disabled = !writable;
+      }
+    }
+  }
+
+  // Accent color swatches
+  const inspColorsSection = document.getElementById('insp-colors-section');
+  const inspColors = document.getElementById('insp-colors');
+  const canColor = writable && isEditableBlock(primary);
+  if (inspColorsSection && inspColors) {
+    inspColorsSection.classList.toggle('hidden', !canColor);
+    if (canColor) {
+      inspColors.replaceChildren();
+      const paletteColors = isStickyElement(primary)
+        ? modals.STICKY_COLORS
+        : isPinElement(primary)
+          ? modals.PIN_COLORS
+          : modals.BLOCK_COLORS;
+      const curColor = String(meta?.color || '').toLowerCase();
+      for (const c of paletteColors) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `sel-color-dot${c.hex.toLowerCase() === curColor ? ' active' : ''}`;
+        btn.style.background = c.hex;
+        btn.title = c.name;
+        btn.addEventListener('click', () => {
+          void patchElementBlock(primary, { color: c.hex }, 'Recolored');
+        });
+        inspColors.appendChild(btn);
+      }
+    }
+  }
+
+  // LastDB Record & Provenance metadata (inside #insp-record-details)
   const isMe = state.info && primary.created_by && primary.created_by === state.info.user_hash;
-  document.getElementById('insp-author-avatar').style.background = authorColor(primary.created_by);
-  document.getElementById('insp-author-name').textContent =
-    `${primary.author_label || 'Anonymous'}${isMe ? ' (You)' : ''}`;
-  document.getElementById('insp-key').textContent = shortKey(primary.created_by);
-
-  document.getElementById('insp-tile').textContent = primary.tile_key;
-  document.getElementById('insp-range').textContent = shortKey(primary.range_key);
+  const avatarEl = document.getElementById('insp-author-avatar');
+  if (avatarEl) avatarEl.style.background = authorColor(primary.created_by);
+  setText('insp-author-name', `${primary.author_label || 'Anonymous'}${isMe ? ' (You)' : ''}`);
+  setText('insp-key', shortKey(primary.created_by));
+  setText('insp-tile', primary.tile_key);
+  setText('insp-range', shortKey(primary.range_key));
   const lb = getLiveBounds(primary);
-  document.getElementById('insp-bounds').textContent =
-    `${Math.round(lb.left)}, ${Math.round(lb.top)} · ${Math.round(lb.width)}×${Math.round(lb.height)}`;
-  document.getElementById('insp-time').textContent = primary.created_ms
-    ? new Date(primary.created_ms).toLocaleTimeString()
-    : '—';
+  setText('insp-bounds', `${Math.round(lb.left)}, ${Math.round(lb.top)} · ${Math.round(lb.width)}×${Math.round(lb.height)}`);
+  setText('insp-time', primary.created_ms ? new Date(primary.created_ms).toLocaleTimeString() : '—');
 
   const urlRow = document.getElementById('insp-url-row');
   const urlLink = document.getElementById('insp-url');
-  const safeUrl = isCardElement(primary) ? safeExternalUrl(meta?.url) : '';
   if (urlRow && urlLink) {
     if (safeUrl) {
       urlLink.href = safeUrl;
@@ -2729,38 +3455,48 @@ function updateInspector() {
   }
 
   const revRow = document.getElementById('insp-revision-row');
-  if (primary.revision) {
-    document.getElementById('insp-revision').textContent = shortKey(primary.revision);
-    revRow.classList.remove('hidden');
-  } else {
-    revRow.classList.add('hidden');
+  if (revRow) {
+    if (primary.revision) {
+      setText('insp-revision', shortKey(primary.revision));
+      revRow.classList.remove('hidden');
+    } else {
+      revRow.classList.add('hidden');
+    }
   }
 
   const frameRow = document.getElementById('insp-frame-row');
-  if (frame) {
-    const insideCount = Math.max(0, getItemsForFrame(primary, visibleElementsOrdered()).length - 1);
-    document.getElementById('insp-frame-count').textContent =
-      `${insideCount} element${insideCount === 1 ? '' : 's'}`;
-    frameRow.classList.remove('hidden');
-  } else {
-    frameRow.classList.add('hidden');
+  if (frameRow) {
+    if (frame) {
+      const insideCount = Math.max(0, getItemsForFrame(primary, visibleElementsOrdered()).length - 1);
+      setText('insp-frame-count', `${insideCount} element${insideCount === 1 ? '' : 's'}`);
+      frameRow.classList.remove('hidden');
+    } else {
+      frameRow.classList.add('hidden');
+    }
   }
 
   const editBtn = document.getElementById('insp-edit');
-  editBtn.classList.toggle('hidden', !isEditableBlock(primary) || !canMutate());
-  document.getElementById('insp-duplicate').disabled = !canMutate();
+  if (editBtn) editBtn.classList.toggle('hidden', !isEditableBlock(primary) || !writable);
+  const dupBtn = document.getElementById('insp-duplicate');
+  if (dupBtn) dupBtn.disabled = !writable;
 
   const copySvgBtn = document.getElementById('insp-copy-svg');
-  copySvgBtn.textContent = frame ? 'Frame SVG' : 'Copy SVG';
+  if (copySvgBtn) copySvgBtn.textContent = frame ? 'Frame SVG' : 'Copy SVG';
 
   const delBtn = document.getElementById('insp-delete');
-  delBtn.disabled = !canMutate();
-  delBtn.textContent = state.info?.role === 'submit' ? 'Propose Delete' : 'Delete Element';
+  if (delBtn) {
+    delBtn.disabled = !writable;
+    delBtn.textContent = state.info?.role === 'submit' ? 'Propose Delete' : 'Delete Element';
+  }
 
   const muteBtn = document.getElementById('insp-mute');
-  muteBtn.disabled = !primary.created_by;
-  muteBtn.textContent = state.muted.has(primary.created_by) ? 'Unmute Author' : 'Mute Author Locally';
+  if (muteBtn) {
+    muteBtn.disabled = !primary.created_by;
+    muteBtn.textContent = state.muted.has(primary.created_by) ? 'Unmute Author' : 'Mute Author Locally';
+  }
 }
+
+let lastRenderedSelectionSig = '';
 
 function renderSelection() {
   // Prune removed or muted IDs
@@ -2769,6 +3505,11 @@ function renderSelection() {
     if (!item || state.muted.has(item.created_by)) {
       state.selectedIds.delete(id);
     }
+  }
+  const sig = [...state.selectedIds].sort().join(',');
+  if (sig !== lastRenderedSelectionSig) {
+    lastRenderedSelectionSig = sig;
+    closeSelMorePopover();
   }
   renderConnectors();
   renderSelectionOverlay();
@@ -2952,10 +3693,13 @@ function renderOutlineRail() {
     metaRow.className = 'outline-frame-meta mono';
     const countSpan = document.createElement('span');
     countSpan.textContent = `${innerCount} item${innerCount === 1 ? '' : 's'}`;
-    const tileSpan = document.createElement('span');
-    tileSpan.textContent = frame.tile_key;
     metaRow.appendChild(countSpan);
-    metaRow.appendChild(tileSpan);
+    if (state.tilesOverlay) {
+      const tileSpan = document.createElement('span');
+      tileSpan.className = 'outline-frame-tile';
+      tileSpan.textContent = frame.tile_key;
+      metaRow.appendChild(tileSpan);
+    }
 
     row.appendChild(top);
     row.appendChild(metaRow);
@@ -3423,7 +4167,7 @@ function syncFreshnessTimer() {
   }
 }
 
-function renderLiveStatusSummary() {
+function renderLiveStatusBar() {
   syncFreshnessTimer();
   if (!liveStatusBar) return;
   if (state.lens !== 'status' || state.presenting) {
@@ -3432,16 +4176,15 @@ function renderLiveStatusSummary() {
   }
 
   const cards = activeCanvasElements().filter(isCardElement);
-  const buckets = { healthy: [], warn: [], degraded: [], stale: [], neutral: [] };
+  const buckets = { healthy: [], warn: [], degraded: [], stale: [], unknown: [] };
   let lastUpdatedMs = 0;
   for (const c of cards) {
     const meta = getElementMeta(c);
-    const s = meta?.status;
-    const key = CARD_STATUS_META[s] ? s : 'healthy';
     if (isCardStale(c)) {
       buckets.stale.push(c);
     } else {
-      buckets[key].push(c);
+      const norm = normalizeCardStatus(c);
+      buckets[norm].push(c);
     }
     if (String(meta?.metric || '').trim()) {
       const ts = Number(meta?.updated_ms || c.created_ms || 0);
@@ -3454,29 +4197,82 @@ function renderLiveStatusSummary() {
 
   liveStatusBar.replaceChildren();
   const specs = [
-    { key: 'healthy', symbol: CARD_STATUS_META.healthy.symbol, label: CARD_STATUS_META.healthy.label, title: 'Jump to Healthy service card' },
-    { key: 'warn', symbol: CARD_STATUS_META.warn.symbol, label: CARD_STATUS_META.warn.label, title: 'Jump to Warn service card' },
-    { key: 'degraded', symbol: CARD_STATUS_META.degraded.symbol, label: CARD_STATUS_META.degraded.label, title: 'Jump to Degraded service card' },
+    {
+      filterKey: 'healthy',
+      cssKey: 'healthy',
+      symbol: CARD_STATUS_META.healthy.symbol,
+      label: CARD_STATUS_META.healthy.label,
+      title: 'Filter & trace Healthy service cards',
+    },
+    {
+      filterKey: 'warn',
+      cssKey: 'warn',
+      symbol: CARD_STATUS_META.warn.symbol,
+      label: CARD_STATUS_META.warn.label,
+      title: 'Filter & trace Warn service cards and 1-hop impact',
+    },
+    {
+      filterKey: 'degraded',
+      cssKey: 'degraded',
+      symbol: CARD_STATUS_META.degraded.symbol,
+      label: CARD_STATUS_META.degraded.label,
+      title: 'Filter & trace Degraded service cards and 1-hop impact',
+    },
     ...(buckets.stale.length > 0
-      ? [{ key: 'stale', symbol: '◷', label: 'Stale', title: 'Previously known state — telemetry has not refreshed in > 5m' }]
+      ? [
+          {
+            filterKey: 'stale',
+            cssKey: 'stale',
+            symbol: '◷',
+            label: 'Stale',
+            title: 'Filter stale cards (telemetry has not refreshed in > 5m)',
+          },
+        ]
       : []),
-    { key: 'neutral', symbol: CARD_STATUS_META.neutral.symbol, label: CARD_STATUS_META.neutral.label, title: 'No telemetry configured or never reported a health state' },
+    {
+      filterKey: 'unknown',
+      cssKey: 'neutral unknown',
+      symbol: CARD_STATUS_META.neutral.symbol,
+      label: CARD_STATUS_META.neutral.label,
+      title: 'Filter cards with unknown / unreported health state',
+    },
   ];
+
   for (const spec of specs) {
-    const list = buckets[spec.key];
+    const list = buckets[spec.filterKey] || [];
+    const isZero = list.length === 0;
+    const isActive = state.activeStatusFilter === spec.filterKey;
     const chip = document.createElement('button');
     chip.type = 'button';
-    chip.className = `live-status-chip ${spec.key}${list.length === 0 ? ' zero' : ''}`;
+    chip.className = `live-status-chip lsb-chip lsb-clickable ${spec.cssKey}${isActive ? ' active-filter' : ''}${isZero ? ' lsb-zero zero' : ''}`;
+    chip.dataset.statusFilter = spec.filterKey;
+    chip.setAttribute('aria-pressed', String(isActive));
     chip.textContent = `${spec.symbol} ${list.length} ${spec.label}`;
-    chip.title = list.length > 0 ? spec.title : `No ${spec.label} cards`;
-    if (list.length > 0) {
-      chip.addEventListener('click', () => {
-        const idx = (state.statusJumpIdx[spec.key] || 0) % list.length;
-        state.statusJumpIdx[spec.key] = idx + 1;
-        jumpToElement(list[idx]);
-      });
-    }
+    chip.title = isActive
+      ? `Showing ${spec.label} blast radius — click to clear filter`
+      : isZero
+        ? `No ${spec.label} cards (click to filter)`
+        : spec.title;
+    chip.addEventListener('click', () => {
+      hideHoverPill();
+      state.activeStatusFilter = state.activeStatusFilter === spec.filterKey ? null : spec.filterKey;
+      renderElements();
+    });
     liveStatusBar.appendChild(chip);
+  }
+
+  if (state.activeStatusFilter) {
+    const clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'lsb-clear-btn';
+    clearBtn.textContent = 'Clear';
+    clearBtn.title = 'Clear status filter (Esc)';
+    clearBtn.addEventListener('click', () => {
+      hideHoverPill();
+      state.activeStatusFilter = null;
+      renderElements();
+    });
+    liveStatusBar.appendChild(clearBtn);
   }
 
   if (lastUpdatedMs > 0) {
@@ -3512,6 +4308,10 @@ function renderLiveStatusSummary() {
   const bannerVisible = statusBanner && !statusBanner.classList.contains('hidden');
   liveStatusBar.style.top = bannerVisible ? '46px' : '12px';
   liveStatusBar.classList.remove('hidden');
+}
+
+function renderLiveStatusSummary() {
+  renderLiveStatusBar();
 }
 
 function renderDiffHighlights() {
@@ -3895,11 +4695,14 @@ function updateHud() {
     syncDot.classList.add('err');
   }
 
-  for (const btn of document.querySelectorAll('.tool-btn')) {
+  for (const btn of document.querySelectorAll('.tool-btn[data-tool]')) {
     const t = btn.dataset.tool;
     if (MUTATION_TOOLS.has(t)) {
       btn.disabled = !canMutate();
     }
+  }
+  if (toolShapesBtn) {
+    toolShapesBtn.disabled = !canMutate();
   }
   if (!canMutate() && MUTATION_TOOLS.has(state.tool)) {
     setTool('select');
@@ -4182,6 +4985,7 @@ function positionInlineEditor(node, worldX, worldY, boxW = 280, boxH = 210) {
 }
 
 function dismissInlineEditors() {
+  hideHoverPill();
   inlineStickyEditor.classList.add('hidden');
   inlineCardEditor.classList.add('hidden');
   inlineFrameEditor.classList.add('hidden');
@@ -4198,12 +5002,14 @@ function dismissInlineEditors() {
 }
 
 function closeAllPopovers() {
-  nodePopover.classList.add('hidden');
-  nodePillBtn.classList.remove('active');
-  diffPopover.classList.add('hidden');
-  btnDiffDigest.classList.remove('active');
-  helpPopover.classList.add('hidden');
-  reactPopover.classList.add('hidden');
+  hideHoverPill();
+  nodePopover?.classList.add('hidden');
+  nodePillBtn?.classList.remove('active');
+  diffPopover?.classList.add('hidden');
+  btnDiffDigest?.classList.remove('active');
+  helpPopover?.classList.add('hidden');
+  closeSelMorePopover();
+  closeShapesFlyout();
 }
 
 function openInlineStickyAt(worldX, worldY) {
@@ -5122,19 +5928,50 @@ function cancelConnectMode() {
 }
 
 function setTool(tool, openStampDrawer = false) {
+  if (!tool) return;
   state.tool = tool;
   state.arrowHoverSnap = null;
   cancelConnectMode();
-  for (const btn of document.querySelectorAll('.tool-btn')) {
+  closeShapesFlyout();
+  for (const btn of document.querySelectorAll('.tool-btn[data-tool]')) {
     btn.classList.toggle('active', btn.dataset.tool === tool);
   }
+
+  const isSecondary = SECONDARY_TOOLS.has(tool);
+  if (toolShapesBtn) {
+    toolShapesBtn.classList.toggle('active', isSecondary);
+  }
+  if (isSecondary) {
+    const sourceBtn =
+      shapesFlyout?.querySelector(`[data-tool="${tool}"]`) ||
+      document.querySelector(`.tool-btn[data-tool="${tool}"]`);
+    const sourceSvg = sourceBtn?.querySelector('svg');
+    if (toolShapesIcon && sourceSvg) {
+      const cloned = sourceSvg.cloneNode(true);
+      if (toolShapesIcon.tagName.toLowerCase() === 'svg') {
+        toolShapesIcon.replaceChildren(...cloned.childNodes);
+        const vb = sourceSvg.getAttribute('viewBox');
+        if (vb) toolShapesIcon.setAttribute('viewBox', vb);
+      } else {
+        toolShapesIcon.replaceChildren(cloned);
+      }
+    }
+    if (toolShapesKey && TOOL_SHORTCUT_KEYS[tool]) {
+      toolShapesKey.textContent = TOOL_SHORTCUT_KEYS[tool];
+    }
+  }
+
   state.stampDrawerOpen = tool === 'stamp' ? openStampDrawer : false;
-  stampDrawer.classList.toggle('hidden', !state.stampDrawerOpen);
+  stampDrawer?.classList.toggle('hidden', !state.stampDrawerOpen);
   dismissInlineEditors();
-  hoverPill.classList.add('hidden');
+  hideHoverPill();
   updateStyleBarVisibility();
   updateCursor();
   renderDraft();
+}
+
+function setActiveTool(tool, openStampDrawer = false) {
+  setTool(tool, openStampDrawer);
 }
 
 function updateCursor() {
@@ -5156,6 +5993,7 @@ function updateCursor() {
 
 function jumpToElement(item) {
   if (!item) return;
+  hideHoverPill();
   state.selectedIds = new Set([item.element_id]);
   renderSelection();
   if (isFrameElement(item)) {
@@ -5288,11 +6126,14 @@ async function handleMermaidImported(data, hint) {
 }
 
 function handleCanvasSwitched(result, message) {
+  hideHoverPill();
   if (state.replayActive) stopReplay();
   if (state.presenting) exitPresentMode();
   state.selectedIds.clear();
+  state.activeStatusFilter = null;
   state.draftPrimitives = [];
   state.blueprintDirty = false;
+  closeInspector(false);
   cancelConnectMode();
   dismissInlineEditors();
   closeAllPopovers();
@@ -5378,6 +6219,8 @@ const palette = createCommandPalette({
     }
   },
   setLens,
+  toggleTilesOverlay,
+  isTilesOverlayActive: () => state.tilesOverlay,
   toggleTheme,
   togglePresentMode,
   toggleRail,
@@ -5631,6 +6474,7 @@ function buildArrowPreview(d, world) {
 }
 
 svg.addEventListener('pointerdown', (e) => {
+  hideHoverPill();
   cancelCameraAnimation();
   closeAllPopovers();
   dismissInlineEditors();
@@ -5661,7 +6505,7 @@ svg.addEventListener('pointerdown', (e) => {
     state.isPanning = true;
     state.panStart = { x: e.clientX, y: e.clientY, camX: state.camX, camY: state.camY };
     svg.setPointerCapture(e.pointerId);
-    hoverPill.classList.add('hidden');
+    hideHoverPill();
     updateCursor();
     return;
   }
@@ -5742,6 +6586,7 @@ svg.addEventListener('pointerdown', (e) => {
     const hitItem = hitId ? state.elementsById.get(hitId) : null;
 
     if (hitItem) {
+      state.pendingCardClickId = null;
       if (e.shiftKey) {
         if (state.selectedIds.has(hitItem.element_id)) {
           state.selectedIds.delete(hitItem.element_id);
@@ -5750,6 +6595,9 @@ svg.addEventListener('pointerdown', (e) => {
         }
       } else if (!state.selectedIds.has(hitItem.element_id)) {
         state.selectedIds = new Set([hitItem.element_id]);
+        if (state.inspectorClosedId && state.inspectorClosedId !== hitItem.element_id) {
+          state.inspectorClosedId = null;
+        }
       }
 
       renderSelection();
@@ -5763,8 +6611,20 @@ svg.addEventListener('pointerdown', (e) => {
         }, 40);
       }
 
+      // Auto-open Inspector on single Service Card click in Architecture or Live Status lens
+      const eligibleCardAutoInspect =
+        !e.shiftKey &&
+        !state.presenting &&
+        (state.lens === 'arch' || state.lens === 'status') &&
+        isCardElement(hitItem) &&
+        state.selectedIds.size === 1 &&
+        state.selectedIds.has(hitItem.element_id);
+
       // Start dragging selected items (bound arrows follow endpoints automatically)
       if (canMutate() && !state.replayActive && !isBoundArrow(hitItem) && state.selectedIds.has(hitItem.element_id)) {
+        if (eligibleCardAutoInspect) {
+          state.pendingCardClickId = hitItem.element_id;
+        }
         let dragItems = getSelectedElements().filter((it) => !isBoundArrow(it));
         const selectedIdSet = new Set(dragItems.map((it) => it.element_id));
         // Skip anchored pins whose target card is already being dragged (they ride along via rel_x/rel_y)
@@ -5841,13 +6701,18 @@ svg.addEventListener('pointerdown', (e) => {
           moved: false,
         };
         svg.setPointerCapture(e.pointerId);
+      } else if (eligibleCardAutoInspect && state.inspectorClosedId !== hitItem.element_id) {
+        // Read-only / replay node: no drag possible, open Inspector immediately
+        openInspector(hitItem);
       }
       return;
     }
 
-    // Empty canvas click/drag -> Marquee Multi-Select
+    // Empty canvas click/drag -> Marquee Multi-Select & close Inspector
+    state.pendingCardClickId = null;
     if (!e.shiftKey) {
       state.selectedIds.clear();
+      closeInspector(false);
       renderSelection();
     }
     state.marquee = {
@@ -6003,7 +6868,7 @@ svg.addEventListener('pointermove', (e) => {
     const dy = (e.clientY - rz.startClientY) / state.zoom;
     if (!rz.moved && Math.hypot(e.clientX - rz.startClientX, e.clientY - rz.startClientY) > 3) {
       rz.moved = true;
-      hoverPill.classList.add('hidden');
+      hideHoverPill();
     }
     if (rz.moved) {
       const clamped = clampResizeBounds(rz.origBounds, rz.handle, dx, dy, rz.kind);
@@ -6042,8 +6907,9 @@ svg.addEventListener('pointermove', (e) => {
     const d = state.dragging;
     if (!d.moved && Math.hypot(e.clientX - d.startClientX, e.clientY - d.startClientY) > 4) {
       d.moved = true;
+      state.pendingCardClickId = null;
       for (const en of d.entries) en.domGroup?.classList.add('dragging');
-      hoverPill.classList.add('hidden');
+      hideHoverPill();
       positionSelectionBar();
       updateCursor();
     }
@@ -6122,7 +6988,7 @@ svg.addEventListener('pointermove', (e) => {
     mq.curWorld = world;
     if (!mq.moved && Math.hypot(world.x - mq.startWorld.x, world.y - mq.startWorld.y) > 4 / state.zoom) {
       mq.moved = true;
-      hoverPill.classList.add('hidden');
+      hideHoverPill();
       positionSelectionBar();
     }
     if (mq.moved) {
@@ -6144,7 +7010,7 @@ svg.addEventListener('pointermove', (e) => {
 
   // 4. Active Drawing Tool
   if (state.drawing) {
-    hoverPill.classList.add('hidden');
+    hideHoverPill();
     const d = state.drawing;
     if (d.kind === 'pen') {
       const last = d.points[d.points.length - 1];
@@ -6221,8 +7087,14 @@ svg.addEventListener('pointermove', (e) => {
     if (changed) renderGuides();
   }
 
-  // 6. Hover Attribution Pill in Select Tool
-  if (state.tool === 'select' && !state.presenting) {
+  // 6. Hover Attribution Pill in Select Tool (strictly clamped inside #viewport)
+  if (
+    state.tool === 'select' &&
+    !state.presenting &&
+    !state.railResizing &&
+    !modals.isAnyOpen() &&
+    !palette.isOpen()
+  ) {
     const targetGroup = e.target.closest?.('.element-group');
     const hitId = targetGroup?.getAttribute('data-id');
     const item = hitId ? state.elementsById.get(hitId) : null;
@@ -6242,19 +7114,24 @@ svg.addEventListener('pointermove', (e) => {
         sub.textContent = `· ${truncateText(label, 38)}`;
         hoverPill.appendChild(sub);
       }
-      hoverPill.style.left = `${e.clientX}px`;
-      hoverPill.style.top = `${e.clientY - 14}px`;
-      hoverPill.classList.remove('hidden');
+      positionHoverPill(e.clientX, e.clientY);
     } else {
-      hoverPill.classList.add('hidden');
+      hideHoverPill();
     }
   } else {
-    hoverPill.classList.add('hidden');
+    hideHoverPill();
   }
 
   if (state.tool === 'stamp') {
     renderDraft();
   }
+});
+
+svg.addEventListener('pointerleave', hideHoverPill);
+viewport?.addEventListener('pointerleave', hideHoverPill);
+window.addEventListener('blur', hideHoverPill);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) hideHoverPill();
 });
 
 function finishPointerInteraction(e) {
@@ -6264,6 +7141,7 @@ function finishPointerInteraction(e) {
   }
 
   if (state.isPanning) {
+    state.pendingCardClickId = null;
     state.isPanning = false;
     state.panStart = null;
     updateCursor();
@@ -6272,6 +7150,7 @@ function finishPointerInteraction(e) {
   }
 
   if (state.resizing) {
+    state.pendingCardClickId = null;
     const rz = state.resizing;
     state.resizing = null;
     state.liveBounds.clear();
@@ -6285,7 +7164,9 @@ function finishPointerInteraction(e) {
 
   if (state.dragging) {
     const d = state.dragging;
+    const pendingCardId = state.pendingCardClickId;
     state.dragging = null;
+    state.pendingCardClickId = null;
     state.snapGuides = [];
     state.liveBounds.clear();
     state.livePinCenters.clear();
@@ -6294,12 +7175,25 @@ function finishPointerInteraction(e) {
     updateCursor();
     if (d.moved) {
       void commitDragMove(d);
+    } else if (
+      pendingCardId &&
+      !state.presenting &&
+      (state.lens === 'arch' || state.lens === 'status') &&
+      state.selectedIds.size === 1 &&
+      state.selectedIds.has(pendingCardId) &&
+      state.inspectorClosedId !== pendingCardId
+    ) {
+      const card = state.elementsById.get(pendingCardId);
+      if (card && isCardElement(card)) {
+        openInspector(card);
+      }
     }
     positionSelectionBar();
     return;
   }
 
   if (state.marquee) {
+    state.pendingCardClickId = null;
     state.marquee = null;
     renderGuides();
     renderSelection();
@@ -6525,6 +7419,7 @@ svg.addEventListener(
   'wheel',
   (e) => {
     e.preventDefault();
+    hideHoverPill();
     cancelCameraAnimation();
     if (e.ctrlKey || e.metaKey || Math.abs(e.deltaX) === 0) {
       const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
@@ -6539,7 +7434,7 @@ svg.addEventListener(
 );
 
 // ============================================================================
-// MINIMAP NAVIGATION
+// MINIMAP NAVIGATION & GLOBAL HOVER-PILL BOUNDARY GUARD
 // ============================================================================
 
 let minimapDragging = false;
@@ -6552,11 +7447,25 @@ function jumpMinimap(e) {
   focusWorldPoint((mx - ox) / scale, (my - oy) / scale, null, false);
 }
 minimap.addEventListener('pointerdown', (e) => {
+  hideHoverPill();
   minimapDragging = true;
   jumpMinimap(e);
 });
 window.addEventListener('pointermove', (e) => {
   if (minimapDragging) jumpMinimap(e);
+  if (hoverPill && !hoverPill.classList.contains('hidden')) {
+    const vpRect = viewport?.getBoundingClientRect();
+    if (
+      !vpRect ||
+      e.clientX < vpRect.left ||
+      e.clientX > vpRect.right ||
+      e.clientY < vpRect.top ||
+      e.clientY > vpRect.bottom ||
+      !svg.contains(e.target)
+    ) {
+      hideHoverPill();
+    }
+  }
 });
 window.addEventListener('pointerup', () => {
   minimapDragging = false;
@@ -6598,6 +7507,7 @@ window.addEventListener('keydown', (e) => {
   }
 
   if (e.key === 'Escape') {
+    hideHoverPill();
     if (palette.isOpen()) {
       palette.close();
       return;
@@ -6610,12 +7520,21 @@ window.addEventListener('keydown', (e) => {
       cancelConnectMode();
       return;
     }
+    const hadStatusFilter = Boolean(state.activeStatusFilter);
+    if (hadStatusFilter) {
+      state.activeStatusFilter = null;
+    }
     state.selectedIds.clear();
     state.stampDrawerOpen = false;
-    stampDrawer.classList.add('hidden');
+    stampDrawer?.classList.add('hidden');
     dismissInlineEditors();
     closeAllPopovers();
-    renderSelection();
+    closeInspector(false);
+    if (hadStatusFilter) {
+      renderElements();
+    } else {
+      renderSelection();
+    }
     renderDraft();
     return;
   }
@@ -6662,6 +7581,12 @@ window.addEventListener('keydown', (e) => {
   if (e.key === '[') {
     e.preventDefault();
     toggleRail();
+    return;
+  }
+
+  if (e.key.toLowerCase() === 'g') {
+    e.preventDefault();
+    toggleTilesOverlay();
     return;
   }
 
@@ -6716,9 +7641,14 @@ window.addEventListener('keyup', (e) => {
 
 // Unified Header
 brandBtn.addEventListener('click', () => fitToContent());
-btnCanvasSwitcher.addEventListener('click', () => modals.openCanvasModal('list'));
+btnCanvasSwitcher.addEventListener('click', () => {
+  hideHoverPill();
+  modals.openCanvasModal('list');
+});
 btnToggleRail.addEventListener('click', toggleRail);
+btnToggleTiles?.addEventListener('click', toggleTilesOverlay);
 btnPalette.addEventListener('click', () => {
+  hideHoverPill();
   modals.closeAll();
   dismissInlineEditors();
   closeAllPopovers();
@@ -6726,6 +7656,7 @@ btnPalette.addEventListener('click', () => {
 });
 if (dockCmdBtn) {
   dockCmdBtn.addEventListener('click', () => {
+    hideHoverPill();
     modals.closeAll();
     dismissInlineEditors();
     closeAllPopovers();
@@ -6734,7 +7665,10 @@ if (dockCmdBtn) {
 }
 btnTheme.addEventListener('click', toggleTheme);
 btnPresent.addEventListener('click', togglePresentMode);
-btnShare.addEventListener('click', () => modals.openCanvasModal('share'));
+btnShare.addEventListener('click', () => {
+  hideHoverPill();
+  modals.openCanvasModal('share');
+});
 
 for (const btn of lensSwitcher.querySelectorAll('.lens-btn')) {
   btn.addEventListener('click', () => setLens(btn.dataset.lens));
@@ -6804,6 +7738,60 @@ syncBtn.addEventListener('click', async () => {
 for (const tab of leftRail.querySelectorAll('.rail-tab')) {
   tab.addEventListener('click', () => setRailTab(tab.dataset.railTab));
 }
+if (railResizer && leftRail) {
+  railResizer.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || state.railCollapsed) return;
+    e.preventDefault();
+    hideHoverPill();
+    const startW = leftRail.getBoundingClientRect().width;
+    state.railResizing = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startW,
+      tab: state.railTab,
+    };
+    leftRail.classList.add('resizing');
+    railResizer.classList.add('resizing', 'dragging');
+    document.body.style.cursor = 'col-resize';
+    railResizer.setPointerCapture?.(e.pointerId);
+  });
+
+  railResizer.addEventListener('pointermove', (e) => {
+    const rr = state.railResizing;
+    if (!rr) return;
+    const nextW = Math.max(240, Math.min(520, Math.round(rr.startW + (e.clientX - rr.startX))));
+    leftRail.style.width = `${nextW}px`;
+    if (rr.tab === 'blueprint') {
+      state.railBlueprintWidth = nextW;
+    } else {
+      state.railOutlineWidth = nextW;
+    }
+    positionSelectionBar();
+    renderMinimap();
+  });
+
+  const finishRailResize = () => {
+    if (!state.railResizing) return;
+    state.railResizing = null;
+    leftRail.classList.remove('resizing');
+    railResizer.classList.remove('resizing', 'dragging');
+    document.body.style.cursor = '';
+    updateCameraTransform();
+    positionSelectionBar();
+  };
+
+  railResizer.addEventListener('pointerup', finishRailResize);
+  railResizer.addEventListener('pointercancel', finishRailResize);
+  railResizer.addEventListener('dblclick', () => {
+    if (state.railTab === 'blueprint') state.railBlueprintWidth = null;
+    else state.railOutlineWidth = null;
+    applyRailWidthForTab();
+    setTimeout(() => {
+      updateCameraTransform();
+      positionSelectionBar();
+    }, 190);
+  });
+}
 btnRailNewFrame.addEventListener('click', () => {
   if (!canMutate()) {
     toast('Read-only replica: cannot create frames on this node.', 'err');
@@ -6842,20 +7830,26 @@ btnDropPin.addEventListener('click', () => {
 });
 
 // Contextual Selection Bar Controls
-selStatusBtn.addEventListener('click', () => void cycleSelectedCardStatus());
-selMetricBtn.addEventListener('click', () => {
+function openMetricEditorForSelected() {
   const card = getPrimarySelected();
   if (!card || !isCardElement(card) || !canMutate()) return;
+  hideHoverPill();
+  closeSelMorePopover();
   modals.openBlockEditor(card);
   setTimeout(() => {
     const m = document.getElementById('be-metric');
     m?.focus();
     m?.select?.();
   }, 30);
-});
-selConnectBtn.addEventListener('click', () => {
+}
+
+selStatusBtn?.addEventListener('click', () => void cycleSelectedCardStatus());
+selMetricBtn?.addEventListener('click', openMetricEditorForSelected);
+selOpenUrl?.addEventListener('click', () => closeSelMorePopover());
+selConnectBtn?.addEventListener('click', () => {
   const primary = getPrimarySelected();
   if (!primary || !canMutate()) return;
+  closeSelMorePopover();
   if (state.connectFromId === primary.element_id) {
     cancelConnectMode();
     return;
@@ -6866,68 +7860,127 @@ selConnectBtn.addEventListener('click', () => {
   renderGuides();
   updateSelectionBarContent();
 });
-selPinBtn.addEventListener('click', () => {
+selPinBtn?.addEventListener('click', () => {
   const primary = getPrimarySelected();
   if (!primary || !canMutate()) return;
+  closeSelMorePopover();
   openInlinePinAt(primary.bounds_left + primary.bounds_width - 8, primary.bounds_top - 8, primary);
 });
-selReactBtn.addEventListener('click', (e) => {
+selMoreBtn?.addEventListener('click', (e) => {
   e.stopPropagation();
-  reactPopover.classList.toggle('hidden');
+  hideHoverPill();
+  if (!selMorePopover) return;
+  const willOpen = selMorePopover.classList.contains('hidden');
+  reactPopover?.classList.add('hidden');
+  if (willOpen && viewport) {
+    const vpRect = viewport.getBoundingClientRect();
+    const btnRect = selMoreBtn.getBoundingClientRect();
+    const spaceBelow = vpRect.bottom - btnRect.bottom;
+    selMorePopover.classList.toggle('open-up', spaceBelow < 220);
+  }
+  selMorePopover.classList.toggle('hidden', !willOpen);
+  selMoreBtn.classList.toggle('active', willOpen);
+  selMoreBtn.setAttribute('aria-expanded', String(willOpen));
+});
+selReactBtn?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  reactPopover?.classList.toggle('hidden');
 });
 document.addEventListener('click', (e) => {
-  if (!reactPopover.classList.contains('hidden') && !e.target.closest?.('.sel-react-wrap')) {
+  if (reactPopover && !reactPopover.classList.contains('hidden') && !e.target.closest?.('.sel-react-wrap')) {
     reactPopover.classList.add('hidden');
   }
+  if (
+    selMorePopover &&
+    !selMorePopover.classList.contains('hidden') &&
+    !e.target.closest?.('.sel-more-wrap') &&
+    e.target !== selMoreBtn &&
+    !selMorePopover.contains(e.target)
+  ) {
+    closeSelMorePopover();
+  }
+  if (
+    shapesFlyout &&
+    !shapesFlyout.classList.contains('hidden') &&
+    !e.target.closest?.('.dock-shapes-wrap') &&
+    e.target !== toolShapesBtn &&
+    !shapesFlyout.contains(e.target)
+  ) {
+    closeShapesFlyout();
+  }
 });
-for (const opt of reactPopover.querySelectorAll('.react-opt')) {
-  opt.addEventListener('click', (e) => {
-    e.stopPropagation();
-    const emoji = opt.dataset.reaction;
-    reactPopover.classList.add('hidden');
-    const primary = getPrimarySelected();
-    if (primary && emoji) {
-      void patchElementBlock(primary, { add_reaction: emoji }, `Reacted ${emoji}`);
-    }
-  });
+if (reactPopover) {
+  for (const opt of reactPopover.querySelectorAll('.react-opt')) {
+    opt.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const emoji = opt.dataset.reaction;
+      closeSelMorePopover();
+      const primary = getPrimarySelected();
+      if (primary && emoji) {
+        void patchElementBlock(primary, { add_reaction: emoji }, `Reacted ${emoji}`);
+      }
+    });
+  }
 }
-selEditBtn.addEventListener('click', () => {
+selEditBtn?.addEventListener('click', () => {
   const primary = getPrimarySelected();
   if (primary && isEditableBlock(primary) && canMutate()) {
+    hideHoverPill();
+    closeSelMorePopover();
     modals.openBlockEditor(primary);
   }
 });
-selDupBtn.addEventListener('click', () => void duplicateSelected());
-selSvgBtn.addEventListener('click', () => void exportSelectedSvg());
-selDelBtn.addEventListener('click', () => void deleteSelected());
-selInspectBtn.addEventListener('click', () => {
-  state.inspectorOpen = !state.inspectorOpen;
-  selInspectBtn.classList.toggle('active', state.inspectorOpen);
-  updateInspector();
-  setTimeout(() => {
-    updateCameraTransform();
-    positionSelectionBar();
-  }, 30);
+selDupBtn?.addEventListener('click', () => {
+  closeSelMorePopover();
+  void duplicateSelected();
+});
+selSvgBtn?.addEventListener('click', () => {
+  closeSelMorePopover();
+  void exportSelectedSvg();
+});
+selDelBtn?.addEventListener('click', () => {
+  closeSelMorePopover();
+  void deleteSelected();
+});
+selInspectBtn?.addEventListener('click', () => {
+  closeSelMorePopover();
+  if (state.inspectorOpen) {
+    closeInspector(true);
+  } else {
+    openInspector();
+  }
 });
 
 // Inspector Drawer Controls
-document.getElementById('insp-close').addEventListener('click', () => {
-  state.inspectorOpen = false;
-  selInspectBtn.classList.remove('active');
-  updateInspector();
-  setTimeout(() => {
-    updateCameraTransform();
-    positionSelectionBar();
-  }, 30);
+document.getElementById('insp-close')?.addEventListener('click', () => {
+  closeInspector(true);
 });
-document.getElementById('insp-edit').addEventListener('click', () => {
+document.getElementById('insp-metric-edit')?.addEventListener('click', openMetricEditorForSelected);
+document.getElementById('insp-add-pin')?.addEventListener('click', () => {
   const primary = getPrimarySelected();
-  if (primary && isEditableBlock(primary) && canMutate()) modals.openBlockEditor(primary);
+  if (!primary || !canMutate()) return;
+  hideHoverPill();
+  openInlinePinAt(primary.bounds_left + primary.bounds_width - 8, primary.bounds_top - 8, primary);
 });
-document.getElementById('insp-duplicate').addEventListener('click', () => void duplicateSelected());
-document.getElementById('insp-copy-svg').addEventListener('click', () => void exportSelectedSvg());
-document.getElementById('insp-delete').addEventListener('click', () => void deleteSelected());
-document.getElementById('insp-mute').addEventListener('click', () => {
+document.getElementById('insp-copy-cli')?.addEventListener('click', async () => {
+  const primary = getPrimarySelected();
+  if (!primary) return;
+  const cmd = buildCliCommandForElement(primary);
+  if (!cmd) return;
+  const ok = await copyPlainText(cmd);
+  toast(ok ? 'Copied CLI command to clipboard.' : 'Copy failed — check clipboard permissions.', ok ? 'ok' : 'err', 2600);
+});
+document.getElementById('insp-edit')?.addEventListener('click', () => {
+  const primary = getPrimarySelected();
+  if (primary && isEditableBlock(primary) && canMutate()) {
+    hideHoverPill();
+    modals.openBlockEditor(primary);
+  }
+});
+document.getElementById('insp-duplicate')?.addEventListener('click', () => void duplicateSelected());
+document.getElementById('insp-copy-svg')?.addEventListener('click', () => void exportSelectedSvg());
+document.getElementById('insp-delete')?.addEventListener('click', () => void deleteSelected());
+document.getElementById('insp-mute')?.addEventListener('click', () => {
   const primary = getPrimarySelected();
   if (primary?.created_by) void toggleMute(primary.created_by);
 });
@@ -7006,14 +8059,31 @@ document.getElementById('welcome-card')?.addEventListener('click', () => setTool
 document.getElementById('welcome-sticky')?.addEventListener('click', () => setTool('sticky'));
 document.getElementById('welcome-canvases')?.addEventListener('click', () => modals.openCanvasModal('list'));
 
-// Bottom Tool Dock & Style Bar
-for (const btn of document.querySelectorAll('.tool-btn')) {
-  btn.addEventListener('click', () => {
+// Bottom Tool Dock, Shapes Flyout & Style Bar
+toolShapesBtn?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  hideHoverPill();
+  if (!canMutate()) {
+    toast('Read-only replica: drawing tools require write or submit access.', 'err');
+    return;
+  }
+  if (!shapesFlyout) return;
+  const willOpen = shapesFlyout.classList.contains('hidden');
+  closeAllPopovers();
+  shapesFlyout.classList.toggle('hidden', !willOpen);
+  toolShapesBtn.setAttribute('aria-expanded', String(willOpen));
+  toolShapesBtn.classList.toggle('open', willOpen);
+});
+
+for (const btn of document.querySelectorAll('.tool-btn[data-tool]')) {
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
     const t = btn.dataset.tool;
+    if (!t) return;
     if (t === 'stamp') {
-      setTool('stamp', state.tool === 'stamp' ? !state.stampDrawerOpen : true);
+      setActiveTool('stamp', state.tool === 'stamp' ? !state.stampDrawerOpen : true);
     } else {
-      setTool(t);
+      setActiveTool(t);
     }
   });
 }
@@ -7288,9 +8358,19 @@ async function boot() {
   } catch {
     // Ignore storage errors.
   }
+  document.body.dataset.lens = state.lens;
+  document.body.classList.add(`lens-${state.lens}`);
   applyTheme(savedTheme, false);
-  const initialCollapsed = savedRail !== null ? savedRail === '1' : window.innerWidth < 1100;
-  applyRailCollapsed(initialCollapsed, false);
+  const initialCollapsed = savedRail !== null ? savedRail === '1' : true;
+  // Apply initial rail layout without CSS transition so viewport bounds are exact before fitToContent()
+  if (leftRail) {
+    leftRail.classList.add('resizing');
+    applyRailCollapsed(initialCollapsed, false);
+    void leftRail.offsetWidth;
+    leftRail.classList.remove('resizing');
+  } else {
+    applyRailCollapsed(initialCollapsed, false);
+  }
 
   initInlineEditorControls();
 
