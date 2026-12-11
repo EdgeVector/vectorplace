@@ -348,7 +348,8 @@ def invitation_flow(publisher, invitee, root, environment, browser, invitee_key,
         operations_before = invitation_operation_ids(joiner_url)
         legacy = browser.action("legacy-address", url=joiner_url, invitation=legacy_link,
                                 role=role, flow="access")
-        require(legacy.get("legacyAcceptRequests") == 1 and legacy.get("peopleJoinRequests") == 0
+        require(legacy.get("acceptRequestsBeforeJoin") == 0 and legacy.get("fragmentCleared") is True
+                and legacy.get("legacyAcceptRequests") == 1 and legacy.get("peopleJoinRequests") == 0
                 and legacy.get("inspectRequests") == 0 and legacy.get("remainedOnRecipient") is True,
                 "invitation_legacy_address_bar_route")
         if wrapped:

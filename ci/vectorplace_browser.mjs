@@ -24,6 +24,7 @@ const pages = new Map();
 const network = new Map();
 let socket;
 let serial = 0;
+let legacyPageSerial = 0;
 let stopPromise;
 let invitationForJoin;
 let rawInvitationForJoin;
@@ -117,8 +118,10 @@ async function fill(page, selector, value) {
   await command('Input.insertText', { text: value }, page);
 }
 
-async function open(name, url) {
+async function open(name, url, navigationUrl = url, modalTab = 'share') {
   if (!/^http:\/\/127\.0\.0\.1:[1-9][0-9]*$/.test(url)) throw new Error('browser_origin');
+  const destination = new URL(navigationUrl);
+  if (destination.origin !== url || destination.pathname !== '/' || destination.search) throw new Error('browser_origin');
   let page = pages.get(name);
   if (!page) {
     const { targetId } = await command('Target.createTarget', { url: 'about:blank' });
@@ -134,12 +137,13 @@ async function open(name, url) {
     await command('Emulation.setDeviceMetricsOverride', { width: 1360, height: 1000, deviceScaleFactor: 1, mobile: false }, page);
   }
   network.get(page).appOrigin = new URL(url).origin;
-  await command('Page.navigate', { url }, page);
+  await command('Page.navigate', { url: navigationUrl }, page);
   await command('Page.bringToFront', {}, page);
   await wait(page, `document.readyState==='complete' && !!document.querySelector('#btn-canvas-switcher')`, 'browser_page_ready');
-  await click(page, '#btn-canvas-switcher');
+  if (modalTab !== null) await click(page, '#btn-canvas-switcher');
   await wait(page, `!document.querySelector('#canvas-modal').classList.contains('hidden')`, 'browser_modal');
-  await click(page, '#canvas-tab-share');
+  if (modalTab === 'share') await click(page, '#canvas-tab-share');
+  if (modalTab === 'list') await click(page, '#canvas-tab-list');
   return page;
 }
 
@@ -315,15 +319,17 @@ async function action(input) {
   }
   if (input.action === 'legacy-address') {
     if (typeof input.invitation !== 'string' || !input.invitation.startsWith('lastdb-read-v1.')) throw new Error('browser_action');
-    const page = await open('recipient-legacy', input.url);
+    const legacyUrl = `${input.url}#invite=${encodeURIComponent(input.invitation)}`;
+    const page = await open(`recipient-legacy-${++legacyPageSerial}`, input.url, legacyUrl, null);
     const observed = network.get(page);
-    await command('Page.navigate', { url: `${input.url}#invite=${encodeURIComponent(input.invitation)}` }, page);
-    await wait(page, `document.readyState==='complete' && !document.querySelector('#canvas-modal').classList.contains('hidden')`, 'browser_modal');
     await wait(page, `document.querySelector('#canvas-join-link').value.startsWith('lastdb-read-v1.') && !document.querySelector('#canvas-join-btn').disabled`, 'browser_invitation_preview');
     if (await evaluate(page, `document.querySelector('#canvas-join-link').value!==${JSON.stringify(input.invitation)}`)) throw new Error('browser_action');
+    const acceptRequestsBeforeJoin = observed.legacyAcceptRequests;
+    const fragmentCleared = await evaluate(page, `location.hash===''`);
     await click(page, '#canvas-join-btn');
     await wait(page, `document.querySelector('#canvas-join-link').value===''`, 'browser_waiting');
-    return { legacyAcceptRequests: observed.legacyAcceptRequests,
+    return { acceptRequestsBeforeJoin, fragmentCleared,
+      legacyAcceptRequests: observed.legacyAcceptRequests,
       peopleJoinRequests: observed.joinRequests, inspectRequests: observed.inspectRequests,
       remainedOnRecipient: await evaluate(page, `location.origin===${JSON.stringify(input.url)}`) };
   }
