@@ -332,21 +332,38 @@ def invitation_flow(publisher, invitee, root, environment, browser, invitee_key,
                 "invitation_initial_canvas_element")
         expected_initial = {field: initial[field]
                             for field in ("element_id", "tile_key", "range_key", "element_title", "created_by")}
-        copied = browser.action("copy", operationId=request_id, flow="access", role=role)
+        wrapped = role == "read"
+        copied = browser.action("copy", operationId=request_id, flow="access", role=role, wrapper=wrapped)
         require(copied.get("invitationSha256") == hashlib.sha256(invitation.encode()).hexdigest(),
                 "invitation_browser_copy_material")
+        require(copied.get("wrapped") is wrapped, "invitation_browser_transfer_form")
         summary(f"- Actual invitation transfer mode: `{copied.get('mode')}` (material digest matched).")
         await_worker_state(publisher, present=True)
     # The publisher worker is gone, so the real recipient must wait after Join.
     browser.action("offline", role=role, flow="access")
     with canvas_server(invitee, root, "invite-recipient") as joiner_url:
         operations_before = invitation_operation_ids(joiner_url)
-        browser.action("preview", url=joiner_url, name="Invited canvas", role=role, flow="access")
+        if wrapped:
+            invalid = browser.action("invalid", url=joiner_url, role=role, flow="access")
+            require(invalid.get("rejected") == 4 and invalid.get("noJoin") is True
+                    and invalid.get("operationsUnchanged") is True,
+                    "invitation_invalid_wrappers_do_not_join")
+            require(invalid.get("wrapperOriginRequests") == 0 and invalid.get("remainedOnRecipient") is True,
+                    "invitation_invalid_wrappers_stay_local")
+        preview = browser.action("preview", url=joiner_url, name="Invited canvas", role=role,
+                                 flow="access", wrapper=wrapped)
+        require(preview.get("wrapperOriginRequests") == 0 and preview.get("remainedOnRecipient") is True,
+                "invitation_wrapper_stays_local")
+        require(preview.get("inspectRequests", 0) >= 1
+                and preview.get("foreignInvitationApiRequests") == 0,
+                "invitation_inspection_uses_recipient_origin")
         require(invitation_operation_ids(joiner_url) == operations_before,
                 "invitation_preview_does_not_join")
-        joined = browser.action("join", role=role, flow="access")
+        joined = browser.action("join", role=role, flow="access", wrapper=wrapped, name="Invited canvas")
         join_id = joined.get("operationId")
         require(isinstance(join_id, str), "invitation_join_handle")
+        if wrapped:
+            require(joined.get("normalizedResume") is True, "invitation_wrapper_raw_join_identity")
         require(canvas_http(joiner_url, "/api/invitations/status?operation=" + join_id).get("status") == "waiting",
                 "invitation_waits_for_publisher")
         with canvas_server(publisher, root, "invite-owner-resume") as owner_url:
@@ -436,6 +453,7 @@ def invitation_flow(publisher, invitee, root, environment, browser, invitee_key,
             "- Unpaid recipient joins through People: **pass**\n"
             "- Exact canvas opens with verified initial data: **pass**\n"
             f"- {role}-role recipient behavior: **pass**\n"
+            f"- {'HTTP(S)-wrapped' if wrapped else 'Raw'} invitation paste: **pass**\n"
             "- Later publisher update reaches the recipient through ordinary sharing: **pass**\n"
             "- Publisher and recipient server restart retain their operations: **pass**\n")
 

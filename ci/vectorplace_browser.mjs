@@ -26,12 +26,15 @@ let socket;
 let serial = 0;
 let stopPromise;
 let invitationForJoin;
+let rawInvitationForJoin;
+const wrapperOrigin = 'https://connect.invalid';
 const calls = new Map();
 const failures = new Set(['cdp_timeout', 'cdp_refused', 'cdp_closed', 'browser_start', 'browser_connect',
   'browser_script', 'browser_button', 'browser_origin', 'browser_page_ready', 'browser_modal',
   'browser_create_progress', 'browser_create_role', 'browser_copy_fallback', 'browser_copy_result', 'browser_offline_error',
   'browser_invitation_preview', 'browser_waiting', 'browser_resume_operation', 'browser_canvas_ready',
-  'browser_action', 'browser_cleanup', 'browser_redaction', 'browser_clipboard', 'browser_invitation_missing']);
+  'browser_invalid_invitation', 'browser_stale_preview', 'browser_action', 'browser_cleanup', 'browser_redaction',
+  'browser_clipboard', 'browser_invitation_missing']);
 
 async function command(method, params = {}, sessionId, timeoutMs = 20000) {
   if (socket.readyState !== WebSocket.OPEN) throw new Error('cdp_closed');
@@ -57,8 +60,16 @@ async function connect() {
     const observed = network.get(reply.sessionId);
     if (observed && ['Network.requestWillBeSent', 'Network.responseReceived'].includes(reply.method)) {
       try {
-        const path = new URL((reply.params.request || reply.params.response).url).pathname;
-        if (reply.method === 'Network.requestWillBeSent' && path === '/api/invitations/create') observed.createRequests += 1;
+        const requestUrl = new URL((reply.params.request || reply.params.response).url);
+        const path = requestUrl.pathname;
+        if (reply.method === 'Network.requestWillBeSent') {
+          if (path === '/api/invitations/create') observed.createRequests += 1;
+          if (path === '/api/invitations/join') observed.joinRequests += 1;
+          if (path === '/api/invitations/inspect') observed.inspectRequests += 1;
+          if (['/api/invitations/inspect', '/api/invitations/join'].includes(path) &&
+              requestUrl.origin !== observed.appOrigin) observed.foreignInvitationApiRequests += 1;
+          if (requestUrl.origin === wrapperOrigin) observed.wrapperOriginRequests += 1;
+        }
         if (reply.method === 'Network.responseReceived') {
           const target = path === '/api/invitations/create' ? observed.createStatuses : path === '/api/invitations' ? observed.listStatuses : null;
           if (target && target.length < 50) target.push(reply.params.response.status);
@@ -112,12 +123,15 @@ async function open(name, url) {
     const { targetId } = await command('Target.createTarget', { url: 'about:blank' });
     ({ sessionId: page } = await command('Target.attachToTarget', { targetId, flatten: true }));
     pages.set(name, page);
-    network.set(page, { createRequests: 0, createStatuses: [], listStatuses: [] });
+    network.set(page, { appOrigin: new URL(url).origin, createRequests: 0, joinRequests: 0, inspectRequests: 0,
+      foreignInvitationApiRequests: 0, wrapperOriginRequests: 0,
+      createStatuses: [], listStatuses: [] });
     await command('Page.enable', {}, page);
     await command('Runtime.enable', {}, page);
     await command('Network.enable', {}, page);
     await command('Emulation.setDeviceMetricsOverride', { width: 1360, height: 1000, deviceScaleFactor: 1, mobile: false }, page);
   }
+  network.get(page).appOrigin = new URL(url).origin;
   await command('Page.navigate', { url }, page);
   await command('Page.bringToFront', {}, page);
   await wait(page, `document.readyState==='complete' && !!document.querySelector('#btn-canvas-switcher')`, 'browser_page_ready');
@@ -161,6 +175,7 @@ function stop() {
       }
     } finally {
       invitationForJoin = undefined;
+      rawInvitationForJoin = undefined;
       socket?.close();
       try {
         try { process.kill(-chrome.pid, 'SIGTERM'); } catch { /* Already exited. */ }
@@ -227,11 +242,14 @@ async function action(input) {
     if (copied) {
       const origin = await evaluate(page, 'location.origin');
       await command('Browser.grantPermissions', { origin, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
-      invitationForJoin = await evaluate(page, 'navigator.clipboard.readText()');
-      if (invitationForJoin !== displayed) throw new Error('browser_clipboard');
-    } else invitationForJoin = displayed;
+      rawInvitationForJoin = await evaluate(page, 'navigator.clipboard.readText()');
+      if (rawInvitationForJoin !== displayed) throw new Error('browser_clipboard');
+    } else rawInvitationForJoin = displayed;
+    invitationForJoin = input.wrapper
+      ? `${wrapperOrigin}/join#invite=${encodeURIComponent(rawInvitationForJoin)}` : rawInvitationForJoin;
     await evaluate(page, 'delete globalThis.__ciCopyToasts');
-    return { mode: copied ? 'clipboard' : 'manual_fallback', invitationSha256: createHash('sha256').update(invitationForJoin).digest('hex'),
+    return { mode: copied ? 'clipboard' : 'manual_fallback',
+      invitationSha256: createHash('sha256').update(rawInvitationForJoin).digest('hex'), wrapped: Boolean(input.wrapper),
       screenshot: await picture(page, pictureName(input, 'publisher-invite-copy')) };
   }
   if (input.action === 'offline') {
@@ -242,19 +260,75 @@ async function action(input) {
   if (input.action === 'preview') {
     const page = await open('recipient', input.url);
     await click(page, '#canvas-tab-list');
-    if (!invitationForJoin) throw new Error('browser_invitation_missing');
+    if (!invitationForJoin || !rawInvitationForJoin) throw new Error('browser_invitation_missing');
+    if (input.wrapper) {
+      await evaluate(page, `(()=>{globalThis.__ciOriginalFetch=globalThis.fetch.bind(globalThis);let release;
+        globalThis.__ciReleaseInspect=new Promise(r=>{release=r});globalThis.__ciReleaseInspectNow=release;
+        globalThis.__ciInspectDelayed=false;globalThis.fetch=async(...args)=>{const response=await globalThis.__ciOriginalFetch(...args);
+          const url=typeof args[0]==='string'?args[0]:args[0].url;
+          if(new URL(url,location.href).pathname==='/api/invitations/inspect'){
+            globalThis.__ciInspectDelayed=true;await globalThis.__ciReleaseInspect;}return response;};})()`);
+      await fill(page, '#canvas-join-link', invitationForJoin);
+      await evaluate(page, `document.querySelector('#canvas-join-link').blur()`);
+      await wait(page, `globalThis.__ciInspectDelayed===true`, 'browser_stale_preview');
+      await evaluate(page, `(()=>{const e=document.querySelector('#canvas-join-link');e.value='https://connect.invalid/join#other=value';e.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+      await wait(page, `document.querySelector('#canvas-invitation-preview').textContent.includes('missing invite=') && document.querySelector('#canvas-join-btn').disabled`, 'browser_stale_preview');
+      await evaluate(page, `globalThis.__ciReleaseInspectNow()`);
+      await delay(1000);
+      if (!await evaluate(page, `document.querySelector('#canvas-invitation-preview').textContent.includes('missing invite=') && document.querySelector('#canvas-join-btn').disabled`)) throw new Error('browser_stale_preview');
+      await evaluate(page, `globalThis.fetch=globalThis.__ciOriginalFetch;delete globalThis.__ciOriginalFetch;delete globalThis.__ciReleaseInspect;delete globalThis.__ciReleaseInspectNow;delete globalThis.__ciInspectDelayed`);
+      await evaluate(page, `(()=>{const e=document.querySelector('#canvas-join-link');e.value='';e.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+    }
     await fill(page, '#canvas-join-link', invitationForJoin);
     await fill(page, '#canvas-join-name', input.name);
     const access = input.role === 'read' ? 'Can view' : input.role === 'write' ? 'Can edit any item' : 'Can propose';
     await wait(page, `!document.querySelector('#canvas-join-btn').disabled && ['Invitation and access expire','Publisher:',${JSON.stringify(access)}].every(t=>document.querySelector('#canvas-invitation-preview').textContent.includes(t))`, 'browser_invitation_preview');
-    return { screenshot: await picture(page, pictureName(input, 'recipient-preview')) };
+    return { wrapperOriginRequests: network.get(page).wrapperOriginRequests,
+      inspectRequests: network.get(page).inspectRequests,
+      foreignInvitationApiRequests: network.get(page).foreignInvitationApiRequests,
+      remainedOnRecipient: await evaluate(page, `location.origin===${JSON.stringify(input.url)}`),
+      screenshot: await picture(page, pictureName(input, 'recipient-preview')) };
+  }
+  if (input.action === 'invalid') {
+    const page = await open('recipient', input.url);
+    await click(page, '#canvas-tab-list');
+    const observed = network.get(page);
+    const beforeIds = await evaluate(page, `[...document.querySelectorAll('.invitation-operation[data-operation-id]')].map(e=>e.dataset.operationId)`);
+    const beforeJoins = observed.joinRequests;
+    const cases = [
+      ['ftp://connect.invalid/join#invite=value', 'must use http: or https:'],
+      ['https://connect.invalid/join?invite=value', 'missing invite='],
+      ['https://connect.invalid/join#invite=', 'empty invite parameter'],
+      ['https://connect.invalid/join#invite=one&invite=two', 'duplicate invite parameters'],
+    ];
+    for (const [value, message] of cases) {
+      await evaluate(page, `(()=>{const e=document.querySelector('#canvas-join-link');e.value=${JSON.stringify(value)};e.dispatchEvent(new Event('input',{bubbles:true}));e.blur()})()`);
+      await wait(page, `document.querySelector('#canvas-invitation-preview').textContent.includes(${JSON.stringify(message)}) && document.querySelector('#canvas-join-btn').disabled`, 'browser_invalid_invitation');
+    }
+    const afterIds = await evaluate(page, `[...document.querySelectorAll('.invitation-operation[data-operation-id]')].map(e=>e.dataset.operationId)`);
+    return { rejected: cases.length, noJoin: observed.joinRequests === beforeJoins,
+      operationsUnchanged: JSON.stringify(afterIds) === JSON.stringify(beforeIds),
+      wrapperOriginRequests: observed.wrapperOriginRequests,
+      remainedOnRecipient: await evaluate(page, `location.origin===${JSON.stringify(input.url)}`) };
   }
   if (input.action === 'join') {
     const page = pages.get('recipient');
     const existing = await evaluate(page, `[...document.querySelectorAll('.invitation-operation[data-operation-id]')].map(e=>e.dataset.operationId)`);
     await click(page, '#canvas-join-btn');
     await wait(page, `(()=>{const before=new Set(${JSON.stringify(existing)});return [...document.querySelectorAll('.invitation-operation[data-operation-id]')].some(e=>!before.has(e.dataset.operationId)&&e.querySelector('strong')?.textContent==='Waiting for publisher')})()`, 'browser_waiting');
-    return { operationId: await evaluate(page, `(()=>{const before=new Set(${JSON.stringify(existing)});return [...document.querySelectorAll('.invitation-operation[data-operation-id]')].map(e=>e.dataset.operationId).find(id=>!before.has(id))})()`),
+    const operationId = await evaluate(page, `(()=>{const before=new Set(${JSON.stringify(existing)});return [...document.querySelectorAll('.invitation-operation[data-operation-id]')].map(e=>e.dataset.operationId).find(id=>!before.has(id))})()`);
+    let normalizedResume = false;
+    if (input.wrapper) {
+      await click(page, '#canvas-tab-list');
+      await fill(page, '#canvas-join-link', rawInvitationForJoin);
+      await fill(page, '#canvas-join-name', input.name);
+      await wait(page, `!document.querySelector('#canvas-join-btn').disabled`, 'browser_invitation_preview');
+      await click(page, '#canvas-join-btn');
+      await wait(page, `document.querySelector('#canvas-join-link').value===''`, 'browser_waiting');
+      const after = await evaluate(page, `[...document.querySelectorAll('.invitation-operation[data-operation-id]')].map(e=>e.dataset.operationId)`);
+      normalizedResume = after.filter(id => !existing.includes(id)).length === 1 && after.includes(operationId);
+    }
+    return { operationId, normalizedResume,
       screenshot: await picture(page, pictureName(input, 'recipient-waiting')) };
   }
   if (input.action === 'ready' || input.action === 'resume') {

@@ -10,6 +10,41 @@ const LABELS = {
   bound: 'Publisher is granting access…', publishing: 'Preparing access…', complete: 'Invitation accepted',
 };
 
+function normalizeInvitationInput(input) {
+  const value = input.trim();
+  if (!value) return '';
+  const scheme = value.match(/^([a-z][a-z0-9+.-]*):/i)?.[1]?.toLowerCase();
+  if (!scheme) return value;
+  if (scheme !== 'http' && scheme !== 'https') {
+    if (value.startsWith('lastdb-read-v1.') || value.startsWith('people-invite-v1.')) return value;
+    throw new Error('Invitation links must use http: or https:.');
+  }
+
+  let url;
+  try { url = new URL(value); }
+  catch { throw new Error('Enter a valid absolute HTTP(S) invitation URL.'); }
+  const fragment = url.hash.slice(1);
+  let invitations;
+  try {
+    invitations = fragment.split('&').filter(Boolean).map((part) => {
+      const equals = part.indexOf('=');
+      const name = equals < 0 ? part : part.slice(0, equals);
+      const encoded = equals < 0 ? '' : part.slice(equals + 1);
+      return [decodeURIComponent(name), encoded];
+    }).filter(([name]) => name === 'invite');
+  } catch { throw new Error('The invitation URL fragment has invalid percent encoding.'); }
+  if (!invitations.length) throw new Error('The invitation URL fragment is missing invite=.');
+  if (invitations.length !== 1) throw new Error('The invitation URL fragment has duplicate invite parameters.');
+  if (!invitations[0][1]) throw new Error('The invitation URL fragment has an empty invite parameter.');
+  let invitation;
+  try { invitation = decodeURIComponent(invitations[0][1]); }
+  catch { throw new Error('The invitation URL fragment has invalid percent encoding.'); }
+  if (!invitation.startsWith('people-invite-v1.')) {
+    throw new Error('The invitation URL fragment must contain a People invitation.');
+  }
+  return invitation;
+}
+
 export function createInvitationPanel(ctx) {
   const container = document.getElementById('invitation-operations');
   const createButton = document.getElementById('invitation-create');
@@ -55,13 +90,24 @@ export function createInvitationPanel(ctx) {
   }
 
   function readyToJoin() {
-    const value = joinInput.value.trim();
-    return value.startsWith('lastdb-read-v1.') || Boolean(value && value === inspectedInvitation);
+    try {
+      const invitation = normalizeInvitationInput(joinInput.value);
+      return invitation.startsWith('lastdb-read-v1.') || Boolean(invitation && invitation === inspectedInvitation);
+    } catch { return false; }
   }
 
   async function inspectInvitation() {
     clearTimeout(inspectTimer);
-    const invitation = joinInput.value.trim();
+    const source = joinInput.value.trim();
+    let invitation;
+    try { invitation = normalizeInvitationInput(source); }
+    catch (error) {
+      const epoch = ++inspectionEpoch;
+      inspectedInvitation = undefined;
+      preview.textContent = error.message;
+      joinButton.disabled = true;
+      return epoch;
+    }
     if (invitation && invitation === inspectedInvitation) { joinButton.disabled = false; return; }
     const epoch = ++inspectionEpoch;
     inspectedInvitation = undefined;
@@ -71,7 +117,7 @@ export function createInvitationPanel(ctx) {
     preview.textContent = 'Checking invitation with People…';
     try {
       const detail = await call('/api/invitations/inspect', { invitation });
-      if (epoch !== inspectionEpoch || joinInput.value.trim() !== invitation) return;
+      if (epoch !== inspectionEpoch || joinInput.value.trim() !== source) return;
       preview.replaceChildren();
       const access = { read: 'Can view', submit: 'Can propose additions and edit own items', write: 'Can edit any item' };
       for (const text of [
@@ -225,6 +271,7 @@ export function createInvitationPanel(ctx) {
   }
 
   async function join(invitation, name) {
+    invitation = normalizeInvitationInput(invitation);
     if (invitation !== inspectedInvitation) throw new Error('Review the invitation details before joining.');
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(invitation));
     const key = [...new Uint8Array(digest)].map((v) => v.toString(16).padStart(2, '0')).join('');
@@ -257,7 +304,8 @@ export function createInvitationPanel(ctx) {
     inspectionEpoch += 1;
     inspectedInvitation = undefined;
     preview.replaceChildren();
-    joinButton.disabled = !joinInput.value.trim().startsWith('lastdb-read-v1.');
+    try { joinButton.disabled = !normalizeInvitationInput(joinInput.value).startsWith('lastdb-read-v1.'); }
+    catch { joinButton.disabled = true; }
     clearTimeout(inspectTimer);
     inspectTimer = setTimeout(() => void inspectInvitation(), 250);
   });
@@ -265,7 +313,9 @@ export function createInvitationPanel(ctx) {
 
   // A local app link can prefill Join. Opening a link never accepts it silently.
   if (location.hash.startsWith('#invite=')) {
-    const invitation = new URLSearchParams(location.hash.slice(1)).get('invite');
+    let invitation;
+    try { invitation = normalizeInvitationInput(location.href); }
+    catch (error) { preview.textContent = error.message; }
     history.replaceState(null, '', `${location.pathname}${location.search}`);
     if (invitation) {
       document.getElementById('canvas-join-link').value = invitation;
