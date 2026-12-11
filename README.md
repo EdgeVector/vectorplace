@@ -1,5 +1,11 @@
 # VectorPlace
 
+**Collaborative architecture canvas, design-review board, and live status board. Each person runs it on their own Mac; no central database.**
+
+A [LastDB](https://lastdb.com) app. LastDB lets you build collaborative apps without running infrastructure.
+
+[App page](https://lastdb.com/apps/vectorplace) · [All apps](https://lastdb.com/apps) · [Install LastDB](https://lastdb.com/docs/install) · [Build an app](https://lastdb.com/developer)
+
 Team vector architecture whiteboard, async design-review board, and live status canvas over [LastDB](https://github.com/EdgeVector/lastdb) — **zero centralized database**.
 
 Every participant runs VectorPlace against their own local LastDB replica over the app Unix socket (`LASTDB_SOCKET_PATH`). LastDB Cloud (or the local dev loopback relay) only relays encrypted signed logs.
@@ -98,3 +104,11 @@ vectorplace import-mermaid arch.mmd --frame "System Architecture" --x 0 --y 0
 vectorplace place --stamp database --x 120 --y 120 --title "Local Node"
 vectorplace delete --tile t:0:0 --range <range>
 ```
+
+## Contributing
+
+Open issues and pull requests in this repository. LastDB's
+[contributing guide](https://github.com/EdgeVector/lastdb/blob/main/CONTRIBUTING.md)
+and [code of conduct](https://github.com/EdgeVector/lastdb/blob/main/CODE_OF_CONDUCT.md)
+apply here too. Ask questions in
+[LastDB Discussions](https://github.com/EdgeVector/lastdb/discussions).
