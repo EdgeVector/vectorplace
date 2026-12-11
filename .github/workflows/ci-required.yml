@@ -177,7 +177,7 @@ jobs:
           test -x "$LASTDB_BIN/reference_relay"
       - name: Fetch People from the App Registry (range from lastdb-app.json)
         id: people
-        uses: EdgeVector/.github/app-dependency@0968c6d1559559e4c0e91b4de0fa493fae6a20a8
+        uses: EdgeVector/.github/app-dependency@bc8285c0c645c2c553f2a5f8fd7da29b7f5e7e7c
         with:
           app-id: people
           path: people-source
