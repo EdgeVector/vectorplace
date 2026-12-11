@@ -344,9 +344,13 @@ def invitation_flow(publisher, invitee, root, environment, browser):
                   lambda: invitee.call("/v1/x/databases", {
                       "action": "write_status", "database": database, "mutation_id": mutation_id,
                   }).get("status") == "published", bool)
-            until("invitation_submit_pending_cleared",
-                  lambda: all(item.get("mutation_id") != mutation_id
-                              for item in canvas_http(joiner_url, "/api/elements").get("pending", [])), bool)
+            # The CLI submits through its own process, so this server's local
+            # pending list does not authoritatively track that mutation. Select
+            # the invited canvas explicitly before reading the owner's copy:
+            # invitation creation intentionally preserves the prior active one.
+            owner_canvas = canvas_http(owner_url, "/api/canvases/select", {"database": database})
+            require((owner_canvas.get("info") or {}).get("database_id") == database,
+                    "invitation_submit_owner_canvas")
             until("invitation_submit_settlement",
                   lambda: exact_published_element(owner_url, expected), bool)
             until("invitation_submit_recipient_readback",
