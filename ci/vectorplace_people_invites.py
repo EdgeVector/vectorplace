@@ -155,8 +155,16 @@ def canvas_server(node, root, name, *, crash=False):
                     address = match.group(1)
                     break
                 time.sleep(0.5)
-            require(address is not None, "invitation_server_start",
-                    detail=f"The managed VectorPlace server did not become ready (exit={process.poll()}).")
+            if address is None:
+                # The operational proof owns this temporary log. Surface a
+                # bounded, capability-redacted tail only when startup fails so
+                # the trusted workflow can identify the app-side producer
+                # failure without exposing a private invitation.
+                startup_tail = log.read_text(encoding="utf-8", errors="replace")[-2048:]
+                startup_tail = re.sub(r"people-invite-v1\.[A-Za-z0-9._~-]+", "[private invitation redacted]", startup_tail)
+                require(False, "invitation_server_start",
+                        detail=(f"The managed VectorPlace server did not become ready (exit={process.poll()}). "
+                                f"Startup tail: {startup_tail or '[no output]'}"))
             yield address
         finally:
             # The launcher can supervise Bun. Signal this exact owned group so
