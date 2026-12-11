@@ -173,7 +173,7 @@ def canvas_server(node, root, name, *, crash=False):
                     break
                 time.sleep(0.5)
             if address is None:
-                diagnostic = startup_diagnostic(log, flow=name, node=node.name, exit_code=process.poll())
+                diagnostic = startup_diagnostic(log, flow=name, node=node.home.name, exit_code=process.poll())
                 require(False, "invitation_server_start",
                         detail="Managed VectorPlace startup classification: " + json.dumps(diagnostic, sort_keys=True))
             yield address
