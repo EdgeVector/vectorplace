@@ -1,6 +1,6 @@
 {
   "app_id": "vectorplace",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "skills": {
     "vectorplace-edit-canvas": {
       "path": "skills/vectorplace-edit-canvas/SKILL.md",
