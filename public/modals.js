@@ -634,8 +634,9 @@ export function createModals(ctx) {
     showCanvasError('');
     canvasJoinBtn.disabled = true;
     try {
-      if (!link.startsWith('lastdb-read-v1')) {
-        await invitations.join(link, name);
+      const invitation = invitations.normalizeInput(link);
+      if (!invitation.startsWith('lastdb-read-v1')) {
+        await invitations.join(invitation, name);
         canvasJoinLinkInput.value = '';
         canvasJoinNameInput.value = '';
         void invitations.inspectInvitation();
@@ -644,7 +645,7 @@ export function createModals(ctx) {
       const data = await localJson('/api/canvases/accept', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ link, ...(name ? { name } : {}) }),
+        body: JSON.stringify({ link: invitation, ...(name ? { name } : {}) }),
       });
       canvasJoinLinkInput.value = '';
       canvasJoinNameInput.value = '';

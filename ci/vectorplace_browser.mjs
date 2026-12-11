@@ -66,6 +66,7 @@ async function connect() {
           if (path === '/api/invitations/create') observed.createRequests += 1;
           if (path === '/api/invitations/join') observed.joinRequests += 1;
           if (path === '/api/invitations/inspect') observed.inspectRequests += 1;
+          if (path === '/api/canvases/accept') observed.legacyAcceptRequests += 1;
           if (['/api/invitations/inspect', '/api/invitations/join'].includes(path) &&
               requestUrl.origin !== observed.appOrigin) observed.foreignInvitationApiRequests += 1;
           if (requestUrl.origin === wrapperOrigin) observed.wrapperOriginRequests += 1;
@@ -124,6 +125,7 @@ async function open(name, url) {
     ({ sessionId: page } = await command('Target.attachToTarget', { targetId, flatten: true }));
     pages.set(name, page);
     network.set(page, { appOrigin: new URL(url).origin, createRequests: 0, joinRequests: 0, inspectRequests: 0,
+      legacyAcceptRequests: 0,
       foreignInvitationApiRequests: 0, wrapperOriginRequests: 0,
       createStatuses: [], listStatuses: [] });
     await command('Page.enable', {}, page);
@@ -309,6 +311,20 @@ async function action(input) {
     return { rejected: cases.length, noJoin: observed.joinRequests === beforeJoins,
       operationsUnchanged: JSON.stringify(afterIds) === JSON.stringify(beforeIds),
       wrapperOriginRequests: observed.wrapperOriginRequests,
+      remainedOnRecipient: await evaluate(page, `location.origin===${JSON.stringify(input.url)}`) };
+  }
+  if (input.action === 'legacy-address') {
+    if (typeof input.invitation !== 'string' || !input.invitation.startsWith('lastdb-read-v1.')) throw new Error('browser_action');
+    const page = await open('recipient-legacy', input.url);
+    const observed = network.get(page);
+    await command('Page.navigate', { url: `${input.url}#invite=${encodeURIComponent(input.invitation)}` }, page);
+    await wait(page, `document.readyState==='complete' && !document.querySelector('#canvas-modal').classList.contains('hidden')`, 'browser_modal');
+    await wait(page, `document.querySelector('#canvas-join-link').value.startsWith('lastdb-read-v1.') && !document.querySelector('#canvas-join-btn').disabled`, 'browser_invitation_preview');
+    if (await evaluate(page, `document.querySelector('#canvas-join-link').value!==${JSON.stringify(input.invitation)}`)) throw new Error('browser_action');
+    await click(page, '#canvas-join-btn');
+    await wait(page, `document.querySelector('#canvas-join-link').value===''`, 'browser_waiting');
+    return { legacyAcceptRequests: observed.legacyAcceptRequests,
+      peopleJoinRequests: observed.joinRequests, inspectRequests: observed.inspectRequests,
       remainedOnRecipient: await evaluate(page, `location.origin===${JSON.stringify(input.url)}`) };
   }
   if (input.action === 'join') {

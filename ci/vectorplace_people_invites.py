@@ -282,6 +282,9 @@ def invitation_flow(publisher, invitee, root, environment, browser, invitee_key,
             detail="This operation needs a signed LastDB release with the generic mailbox extension.")
     with canvas_server(publisher, root, "invite-owner-create", crash=True) as owner_url:
         active_before = canvas_http(owner_url, "/api/info")["info"]["database_id"]
+        legacy_link = canvas_http(owner_url, "/api/canvases/share").get("share_link")
+        require(isinstance(legacy_link, str) and legacy_link.startswith("lastdb-read-v1."),
+                "invitation_legacy_address_link")
         try:
             started = browser.action("create", url=owner_url, name=canvas_name, flow="access", role=role,
                                      **({"selectRole": role} if role != "submit" else {}))
@@ -343,6 +346,11 @@ def invitation_flow(publisher, invitee, root, environment, browser, invitee_key,
     browser.action("offline", role=role, flow="access")
     with canvas_server(invitee, root, "invite-recipient") as joiner_url:
         operations_before = invitation_operation_ids(joiner_url)
+        legacy = browser.action("legacy-address", url=joiner_url, invitation=legacy_link,
+                                role=role, flow="access")
+        require(legacy.get("legacyAcceptRequests") == 1 and legacy.get("peopleJoinRequests") == 0
+                and legacy.get("inspectRequests") == 0 and legacy.get("remainedOnRecipient") is True,
+                "invitation_legacy_address_bar_route")
         if wrapped:
             invalid = browser.action("invalid", url=joiner_url, role=role, flow="access")
             require(invalid.get("rejected") == 4 and invalid.get("noJoin") is True
