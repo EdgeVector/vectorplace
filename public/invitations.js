@@ -39,9 +39,6 @@ function normalizeInvitationInput(input) {
   let invitation;
   try { invitation = decodeURIComponent(invitations[0][1]); }
   catch { throw new Error('The invitation URL fragment has invalid percent encoding.'); }
-  if (!invitation.startsWith('people-invite-v1.')) {
-    throw new Error('The invitation URL fragment must contain a People invitation.');
-  }
   return invitation;
 }
 
@@ -324,5 +321,5 @@ export function createInvitationPanel(ctx) {
     }
   }
 
-  return { createCanvas, join, refresh, inspectInvitation, readyToJoin };
+  return { createCanvas, join, refresh, inspectInvitation, readyToJoin, normalizeInput: normalizeInvitationInput };
 }
