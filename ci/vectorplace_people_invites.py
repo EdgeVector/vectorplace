@@ -31,7 +31,7 @@ from share_node import hex32_id, local_node, no_cloud_account, report, until
 from support import OperationError, decode_json, failure, require, running, summary
 from vectorplace_org_share import (
     APP, SYNC_SECONDS, apps_dir, fail, install_people, install_vectorplace,
-    launcher_env, people_root, require_ci, vectorplace,
+    launcher_env, node_key, people_root, require_ci, vectorplace,
 )
 
 INVITE_STATUSES = {"preparing", "open", "bound", "publishing", "complete", "waiting", "downloading",
@@ -237,12 +237,12 @@ def exact_published_element(address, expected):
                 and element.get("range_key") == expected["range_key"]):
             if (element.get("element_title") == expected["element_title"]
                     and element.get("revision") not in (None, "", "pending")
-                    and isinstance(element.get("created_by"), str) and element["created_by"]):
+                    and element.get("created_by") == expected["created_by"]):
                 return element
     return None
 
 
-def invitation_flow(publisher, invitee, root, environment, browser):
+def invitation_flow(publisher, invitee, root, environment, browser, invitee_key):
     """Exercise create/join/reload through VectorPlace's actual People-backed API."""
     metadata = publisher.call("/api/version")
     require("mailbox" in metadata.get("extensions", []), "mailbox_release_required",
@@ -339,11 +339,17 @@ def invitation_flow(publisher, invitee, root, environment, browser):
                             for field in ("element_id", "tile_key", "range_key", "element_title")),
                     "invitation_submit_proposal")
             expected = {field: proposal[field] for field in ("element_id", "tile_key", "range_key", "element_title")}
+            expected["created_by"] = invitee_key
             require(expected["element_title"] == "Submit role contribution", "invitation_submit_exact_title")
+            def mutation_published():
+                status = invitee.call("/v1/x/databases", {
+                    "action": "write_status", "database": database, "mutation_id": mutation_id,
+                }).get("status")
+                if status == "not_accepted":
+                    fail("invitation_submit_not_accepted")
+                return status == "published"
             until("invitation_submit_published",
-                  lambda: invitee.call("/v1/x/databases", {
-                      "action": "write_status", "database": database, "mutation_id": mutation_id,
-                  }).get("status") == "published", bool)
+                  mutation_published, bool)
             # The CLI submits through its own process, so this server's local
             # pending list does not authoritatively track that mutation. Select
             # the invited canvas explicitly before reading the owner's copy:
@@ -421,8 +427,9 @@ def main():
                 people_ci_helper("people_paid_target").prove_paid_target_boundary(publisher)
                 install_vectorplace(publisher)
                 with running(invitee):
+                    invitee_key = node_key(programs, invitee, root, "invitee")
                     with BrowserOperation(root) as browser:
-                        invitation_flow(publisher, invitee, root, environment, browser)
+                        invitation_flow(publisher, invitee, root, environment, browser, invitee_key)
     report("Managed app servers and generated daemons stopped; temporary homes removed.")
 
 
