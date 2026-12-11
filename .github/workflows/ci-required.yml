@@ -6,7 +6,8 @@ name: ci-required
 # publisher, writer, and reader roles (Tom, 2026-12-04). Modeled on
 # EdgeVector/people's loopback reference_relay sharing checks: released LastDB
 # on macOS arm64, source-matched reference_relay on 127.0.0.1 (zero AWS traffic,
-# zero repo secrets), People >=1.0.17, VectorPlace from this checkout, and
+# zero repo secrets), People from its App Registry release (the range in
+# lastdb-app.json dependencies), VectorPlace from this checkout, and
 # offline-initialized publisher, writer, and reader homes.
 #
 # Which LastDB (Tom, 2026-12-07): LastDB keeps the app contract and proves it on
@@ -17,8 +18,6 @@ name: ci-required
 # not build LastDB; only reference_relay, a harness the release bundle does not
 # ship, is compiled from the LastDB source at the commit the release names.
 # The final job `ci-required` is the protected status name. Keep it verbatim.
-# The private LastDB Cloud mailbox-invite-proof operation separately exercises the
-# actual paid DEV mailbox path before invitation changes merge or release.
 
 on:
   pull_request:
@@ -176,28 +175,21 @@ jobs:
           cp -f target/release/reference_relay "$LASTDB_BIN/reference_relay"
           chmod 755 "$LASTDB_BIN/reference_relay"
           test -x "$LASTDB_BIN/reference_relay"
-      - name: Check out People with durable invitation operations
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Fetch People from the App Registry (range from lastdb-app.json)
+        id: people
+        uses: EdgeVector/.github/app-dependency@bc8285c0c645c2c553f2a5f8fd7da29b7f5e7e7c
         with:
-          repository: EdgeVector/people
-          # Accepted People 1.1.0 source, matching the people-client dependency.
-          ref: effc67ab296dabc35c64159d63a26aff6272f035
+          app-id: people
           path: people-source
-          persist-credentials: false
-      - name: Verify People release version
+      - name: Use the People release
+        env:
+          PEOPLE_PATH: ${{ steps.people.outputs.path }}
         run: |
           set -euo pipefail
-          version="$(python3 -c 'import json; print(json.load(open("people-source/lastdb-app.json"))["version"])')"
-          python3 - <<'PY' "$version"
-          import sys
-          parts = tuple(int(p) for p in sys.argv[1].split(".")[:3])
-          if parts < (1, 1, 0):
-              raise SystemExit(f"People {sys.argv[1]} is below required 1.1.0")
-          print(f"People release {sys.argv[1]} OK")
-          PY
-          test -x people-source/src/people
-          printf 'PEOPLE_SOURCE=%s/people-source\n' "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
-          printf 'People release: `%s` @ `%s`\n' "$version" "$(git -C people-source rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+          # The action resolved the range declared in lastdb-app.json, verified the signed
+          # list and the tarball, and checked that the release manifest names that version.
+          test -x "$PEOPLE_PATH/src/people"
+          printf 'PEOPLE_SOURCE=%s\n' "$PEOPLE_PATH" >> "$GITHUB_ENV"
       - name: Run VectorPlace Org sharing on loopback reference_relay
         env:
           PYTHONPATH: ${{ github.workspace }}/people-source/ci:${{ github.workspace }}/people-source/ci/lib
