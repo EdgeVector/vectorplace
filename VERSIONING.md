@@ -12,7 +12,7 @@ A `stable` registry channel is a distribution lane. It does not change the app's
 - **Schema and existing canvas preservation**:
   - `vectorplace/Element` `HashRange` schema identity, tile hash key (`t:<col>:<row>`), chronological range key (`<13-digit-created_ms>#<element_id>`), and existing element fields remain compatible across `0.2.x` upgrades.
 - **LastDB node access**:
-  - Uses `@lastdb/app-sdk` over `LASTDB_SOCKET_PATH` with `read`/`write` access scoped to `vectorplace/Element` and extensions `changes` and `databases`.
+  - Declares app API version 2 and uses `@lastdb/app-sdk` 1.x over `LASTDB_SOCKET_PATH` (else the owner socket in `LASTDB_HOME`) with `read`/`write` access scoped to `vectorplace/Element` and extensions `changes` and `databases`.
 
 An incompatible public change increments the experimental minor version after compatibility review. Compatible fixes, documentation, and release tooling increment the patch. Experimental status does not permit data loss.
 

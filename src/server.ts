@@ -59,7 +59,7 @@ function errorResponse(err: unknown): Response {
       {
         error: {
           code: err.code,
-          reason: err.reason,
+          reason: err.error.reason,
           message: err.message,
           retry_after: err.retryAfter,
           ...(latest !== undefined ? { latest } : {}),

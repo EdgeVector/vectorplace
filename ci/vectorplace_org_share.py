@@ -98,7 +98,7 @@ def write_receipt(current, source, manifest):
     listing = {
         "app_id": manifest["app_id"], "channel": "next", "app_version": manifest["version"],
         "source": manifest.get("source") or f"https://github.com/EdgeVector/{manifest['app_id']}.git",
-        "sha": sha, "api_version": 1, "lastdb_build": "ci",
+        "sha": sha, "api_version": manifest["app_api_version"], "lastdb_build": "ci",
         "publisher_account": "0" * 32, "publisher_key": "ci", "publisher_sig": "ci",
         "status": "listed", "published_at": "2026-12-05T00:00:00Z",
         "access": {"read": "*", "write": "*", "extensions": extensions},
@@ -134,6 +134,7 @@ def register_app(node, app_id, source, manifest):
     access = manifest["access"]
     body = {
         "app": app_id,
+        "app_api_version": manifest["app_api_version"],
         "access": {
             "read": access["read"],
             "write": access["write"],
