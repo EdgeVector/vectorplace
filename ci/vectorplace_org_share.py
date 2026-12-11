@@ -197,10 +197,6 @@ def launcher_env(node):
     env = dict(node.programs.environment)
     env["LASTDB_APPS_ROOT"] = str(apps_dir(node))
     env["LASTDB_HOME"] = str(node.home)
-    # The app launcher must retain its selected app identity when it becomes a
-    # long-lived server process.  The owner registration alone does not select
-    # an app for a fresh launcher invocation.
-    env["LASTDB_APP"] = APP
     env["PATH"] = os.pathsep.join((str(node.programs.directory), str(apps_dir(node) / "bin"), env.get("PATH", "")))
     return env
 
