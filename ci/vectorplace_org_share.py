@@ -200,6 +200,9 @@ def launcher_env(node):
     # The restricted launcher needs the registered identity before it can
     # resolve the app source and provide the selected app's socket settings.
     env["LASTDB_APP"] = APP
+    # Keep the explicit app-ID binding as well.  Some launcher paths consume
+    # this name before they populate LASTDB_APP for the managed process.
+    env["LASTDB_APP_ID"] = APP
     env["PATH"] = os.pathsep.join((str(node.programs.directory), str(apps_dir(node) / "bin"), env.get("PATH", "")))
     return env
 
