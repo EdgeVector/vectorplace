@@ -143,6 +143,12 @@ async function picture(page, name, timeoutMs = 20000) {
   }
 }
 
+function pictureName(input, phase) {
+  const flow = /^[a-z0-9-]+$/.test(input.flow || '') ? input.flow : 'unknown';
+  const role = /^(read|submit|write)$/.test(input.role || '') ? input.role : 'unknown';
+  return `${flow}-${role}-${phase}`;
+}
+
 function stop() {
   if (stopPromise) return stopPromise;
   stopPromise = (async () => {
@@ -178,13 +184,14 @@ async function action(input) {
     const page = await open('publisher', input.url);
     await click(page, '#canvas-tab-list');
     await fill(page, '#canvas-create-name', input.name);
-    if (input.role) {
-      await evaluate(page, `(()=>{const select=document.querySelector('#canvas-create-role');select.value=${JSON.stringify(input.role)};select.dispatchEvent(new Event('change',{bubbles:true}));return select.value})()`);
-      await wait(page, `document.querySelector('#canvas-create-role').value===${JSON.stringify(input.role)}`, 'browser_create_role');
+    const existing = await evaluate(page, `[...document.querySelectorAll('.invitation-operation[data-operation-id]')].map(e=>e.dataset.operationId)`);
+    if (input.selectRole) {
+      await evaluate(page, `(()=>{const select=document.querySelector('#canvas-create-role');select.value=${JSON.stringify(input.selectRole)};select.dispatchEvent(new Event('change',{bubbles:true}));return select.value})()`);
+      await wait(page, `document.querySelector('#canvas-create-role').value===${JSON.stringify(input.selectRole)}`, 'browser_create_role');
     }
     await click(page, '#canvas-create-btn');
     try {
-      await wait(page, `!!document.querySelector('.invitation-operation[data-operation-id]')`, 'browser_create_progress');
+      await wait(page, `(()=>{const before=new Set(${JSON.stringify(existing)});return [...document.querySelectorAll('.invitation-operation[data-operation-id]')].some(e=>!before.has(e.dataset.operationId))})()`, 'browser_create_progress');
     } catch (error) {
       // Closed flags and a redacted view locate the real failure without form contents.
       error.diagnostic = { ...network.get(page) };
@@ -199,22 +206,24 @@ async function action(input) {
         operationCount:document.querySelectorAll('.invitation-operation[data-operation-id]').length
       }))()`, 2500)); } catch { error.diagnostic.observationUnavailable = true; }
       // At most five 2.5s CDP waits fit inside the unchanged outer action budget.
-      try { error.screenshot = await picture(page, 'publisher-create-failure', 2500); }
+      try { error.screenshot = await picture(page, pictureName(input, 'publisher-create-failure'), 2500); }
       catch { error.diagnostic.screenshotUnavailable = true; }
       throw error;
     }
-    const operationId = await evaluate(page, `document.querySelector('.invitation-operation').dataset.operationId`);
-    const screenshot = await picture(page, 'publisher-create-progress');
+    const operationId = await evaluate(page, `(()=>{const before=new Set(${JSON.stringify(existing)});return [...document.querySelectorAll('.invitation-operation[data-operation-id]')].map(e=>e.dataset.operationId).find(id=>!before.has(id))})()`);
+    const screenshot = await picture(page, pictureName(input, 'publisher-create-progress'));
     return { operationId, screenshot };
   }
   if (input.action === 'copy') {
     const page = pages.get('publisher');
-    await wait(page, `document.querySelector('textarea[aria-label="People invitation"]')?.readOnly && document.querySelector('textarea[aria-label="People invitation"]').value.startsWith('people-invite-v1.')`, 'browser_copy_fallback');
+    if (!/^[0-9a-f-]{36}$/i.test(input.operationId || '')) throw new Error('browser_action');
+    const row = `.invitation-operation[data-operation-id=${JSON.stringify(input.operationId)}]`;
+    await wait(page, `(()=>{const e=document.querySelector(${JSON.stringify(row)}+' textarea[aria-label="People invitation"]');return e?.readOnly&&e.value.startsWith('people-invite-v1.')})()`, 'browser_copy_fallback');
     await evaluate(page, `globalThis.__ciCopyToasts=new WeakSet(document.querySelectorAll('#toasts .toast'))`);
-    await click(page, '#invitation-operations .invitation-operation button');
+    await click(page, row + ' button');
     await wait(page, `[...document.querySelectorAll('#toasts .toast')].some(e=>!globalThis.__ciCopyToasts.has(e)&&(e.textContent.includes('Invitation copied')||e.textContent.includes('Select and copy')))`, 'browser_copy_result');
     const copied = await evaluate(page, `[...document.querySelectorAll('#toasts .toast')].some(e=>!globalThis.__ciCopyToasts.has(e)&&e.textContent.includes('Invitation copied'))`);
-    const displayed = await evaluate(page, `document.querySelector('textarea[aria-label="People invitation"]').value`);
+    const displayed = await evaluate(page, `document.querySelector(${JSON.stringify(row)}+' textarea[aria-label="People invitation"]').value`);
     if (copied) {
       const origin = await evaluate(page, 'location.origin');
       await command('Browser.grantPermissions', { origin, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
@@ -223,12 +232,12 @@ async function action(input) {
     } else invitationForJoin = displayed;
     await evaluate(page, 'delete globalThis.__ciCopyToasts');
     return { mode: copied ? 'clipboard' : 'manual_fallback', invitationSha256: createHash('sha256').update(invitationForJoin).digest('hex'),
-      screenshot: await picture(page, 'publisher-invite-copy-fallback') };
+      screenshot: await picture(page, pictureName(input, 'publisher-invite-copy')) };
   }
   if (input.action === 'offline') {
     const page = pages.get('publisher');
     await wait(page, `document.querySelector('#canvas-modal-error').textContent.includes('local VectorPlace service is unavailable')`, 'browser_offline_error');
-    return { screenshot: await picture(page, 'publisher-offline-error') };
+    return { screenshot: await picture(page, pictureName(input, 'publisher-offline-error')) };
   }
   if (input.action === 'preview') {
     const page = await open('recipient', input.url);
@@ -238,25 +247,28 @@ async function action(input) {
     await fill(page, '#canvas-join-name', input.name);
     const access = input.role === 'read' ? 'Can view' : input.role === 'write' ? 'Can edit any item' : 'Can propose';
     await wait(page, `!document.querySelector('#canvas-join-btn').disabled && ['Invitation and access expire','Publisher:',${JSON.stringify(access)}].every(t=>document.querySelector('#canvas-invitation-preview').textContent.includes(t))`, 'browser_invitation_preview');
-    return { screenshot: await picture(page, 'recipient-preview') };
+    return { screenshot: await picture(page, pictureName(input, 'recipient-preview')) };
   }
   if (input.action === 'join') {
     const page = pages.get('recipient');
+    const existing = await evaluate(page, `[...document.querySelectorAll('.invitation-operation[data-operation-id]')].map(e=>e.dataset.operationId)`);
     await click(page, '#canvas-join-btn');
-    await wait(page, `document.querySelector('.invitation-operation strong')?.textContent==='Waiting for publisher'`, 'browser_waiting');
-    return { operationId: await evaluate(page, `document.querySelector('.invitation-operation').dataset.operationId`),
-      screenshot: await picture(page, 'recipient-waiting') };
+    await wait(page, `(()=>{const before=new Set(${JSON.stringify(existing)});return [...document.querySelectorAll('.invitation-operation[data-operation-id]')].some(e=>!before.has(e.dataset.operationId)&&e.querySelector('strong')?.textContent==='Waiting for publisher')})()`, 'browser_waiting');
+    return { operationId: await evaluate(page, `(()=>{const before=new Set(${JSON.stringify(existing)});return [...document.querySelectorAll('.invitation-operation[data-operation-id]')].map(e=>e.dataset.operationId).find(id=>!before.has(id))})()`),
+      screenshot: await picture(page, pictureName(input, 'recipient-waiting')) };
   }
   if (input.action === 'ready' || input.action === 'resume') {
     const page = input.action === 'resume' ? await open('recipient', input.url) : pages.get('recipient');
+    if (!/^[0-9a-f-]{36}$/i.test(input.operationId || '')) throw new Error('browser_action');
+    const row = `.invitation-operation[data-operation-id=${JSON.stringify(input.operationId)}]`;
     if (input.action === 'resume') {
-      await wait(page, `!!document.querySelector('#invitation-operations .invitation-operation button')`, 'browser_resume_operation');
-      await click(page, '#invitation-operations .invitation-operation button');
+      await wait(page, `!!document.querySelector(${JSON.stringify(row)}+' button')`, 'browser_resume_operation');
+      await click(page, row + ' button');
     }
-    await wait(page, `document.querySelector('.invitation-operation strong')?.textContent==='Ready' && document.querySelector('#canvas-name-label').textContent==='Invited canvas'`, 'browser_canvas_ready');
-    const screenshot = await picture(page, input.action === 'resume' ? 'recipient-reopened-ready' : 'recipient-ready');
+    await wait(page, `document.querySelector(${JSON.stringify(row)}+' strong')?.textContent==='Ready' && document.querySelector('#canvas-name-label').textContent==='Invited canvas'`, 'browser_canvas_ready');
+    const screenshot = await picture(page, pictureName(input, input.action === 'resume' ? 'recipient-reopened-ready' : 'recipient-ready'));
     await click(page, '#canvas-modal-close');
-    await picture(page, 'recipient-canvas-ready');
+    await picture(page, pictureName(input, 'recipient-canvas-ready'));
     return { screenshot };
   }
   throw new Error('browser_action');
