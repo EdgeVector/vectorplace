@@ -228,6 +228,20 @@ def await_invitation(address, operation, done):
     fail("invitation_deadline", f"Invitation remained {last_status}")
 
 
+def exact_published_element(address, expected):
+    """Return the authoritative copy of one proposal, never a title match."""
+    records = canvas_http(address, "/api/elements")
+    for element in records.get("elements", []):
+        if (element.get("element_id") == expected["element_id"]
+                and element.get("tile_key") == expected["tile_key"]
+                and element.get("range_key") == expected["range_key"]):
+            if (element.get("element_title") == expected["element_title"]
+                    and element.get("revision") not in (None, "", "pending")
+                    and isinstance(element.get("created_by"), str) and element["created_by"]):
+                return element
+    return None
+
+
 def invitation_flow(publisher, invitee, root, environment, browser):
     """Exercise create/join/reload through VectorPlace's actual People-backed API."""
     metadata = publisher.call("/api/version")
@@ -311,6 +325,32 @@ def invitation_flow(publisher, invitee, root, environment, browser):
             until("invitation_canvas_data",
                   lambda: any(item.get("element_title") == "People invitation proof"
                               for item in canvas_http(joiner_url, "/api/elements").get("elements", [])), bool)
+            # A submit invitation may propose changes but cannot directly write
+            # the publisher's canvas. Use the installed VectorPlace command,
+            # then require the ordinary owner-side settlement to make the
+            # proposed record visible at the publisher.
+            submitted = vectorplace(invitee, "sticky", "--title", "Submit role contribution", "--text",
+                                    "Submitted through the invited contributor role", "--db", database, "--json")
+            proposal = submitted.get("element")
+            mutation_id = submitted.get("mutation_id")
+            require(submitted.get("status") == "pending" and isinstance(mutation_id, str) and mutation_id
+                    and isinstance(proposal, dict)
+                    and all(isinstance(proposal.get(field), str) and proposal[field]
+                            for field in ("element_id", "tile_key", "range_key", "element_title")),
+                    "invitation_submit_proposal")
+            expected = {field: proposal[field] for field in ("element_id", "tile_key", "range_key", "element_title")}
+            require(expected["element_title"] == "Submit role contribution", "invitation_submit_exact_title")
+            until("invitation_submit_published",
+                  lambda: invitee.call("/v1/x/databases", {
+                      "action": "write_status", "database": database, "mutation_id": mutation_id,
+                  }).get("status") == "published", bool)
+            until("invitation_submit_pending_cleared",
+                  lambda: all(item.get("mutation_id") != mutation_id
+                              for item in canvas_http(joiner_url, "/api/elements").get("pending", [])), bool)
+            until("invitation_submit_settlement",
+                  lambda: exact_published_element(owner_url, expected), bool)
+            until("invitation_submit_recipient_readback",
+                  lambda: exact_published_element(joiner_url, expected), bool)
             element = sticky["element"]
             vectorplace(publisher, "update", "--tile", element["tile_key"], "--range", element["range_key"],
                         "--title", "Updated through ordinary relay", "--db", database, "--json")
@@ -331,6 +371,7 @@ def invitation_flow(publisher, invitee, root, environment, browser):
             "- Prepare an invitation without contact exchange: **pass**\n"
             "- Unpaid recipient joins through People: **pass**\n"
             "- Exact canvas opens with verified initial data: **pass**\n"
+            "- Submit-role recipient proposal settles and is visible to publisher and recipient: **pass**\n"
             "- Later publisher update reaches the recipient through ordinary sharing: **pass**\n"
             "- Publisher and recipient server restart retain their operations: **pass**\n")
 
