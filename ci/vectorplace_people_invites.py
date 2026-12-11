@@ -31,7 +31,7 @@ from share_node import hex32_id, local_node, no_cloud_account, report, until
 from support import OperationError, decode_json, failure, require, running, summary
 from vectorplace_org_share import (
     APP, SYNC_SECONDS, apps_dir, fail, install_people, install_vectorplace,
-    launcher_env, node_key, people_root, require_ci, vectorplace,
+    launcher_env, node_key, people_root, reader_refused, require_ci, vectorplace,
 )
 
 INVITE_STATUSES = {"preparing", "open", "bound", "publishing", "complete", "waiting", "downloading",
@@ -242,7 +242,7 @@ def exact_published_element(address, expected):
     return None
 
 
-def invitation_flow(publisher, invitee, root, environment, browser, invitee_key):
+def invitation_flow(publisher, invitee, root, environment, browser, invitee_key, *, role, canvas_name):
     """Exercise create/join/reload through VectorPlace's actual People-backed API."""
     metadata = publisher.call("/api/version")
     require("mailbox" in metadata.get("extensions", []), "mailbox_release_required",
@@ -253,7 +253,8 @@ def invitation_flow(publisher, invitee, root, environment, browser, invitee_key)
     with canvas_server(publisher, root, "invite-owner-create", crash=True) as owner_url:
         active_before = canvas_http(owner_url, "/api/info")["info"]["database_id"]
         try:
-            started = browser.action("create", url=owner_url, name="People invitation canvas")
+            started = browser.action("create", url=owner_url, name=canvas_name,
+                                     **({"role": role} if role != "submit" else {}))
         except OperationError:
             try:
                 state = canvas_http(owner_url, "/api/invitations")
@@ -285,14 +286,22 @@ def invitation_flow(publisher, invitee, root, environment, browser, invitee_key)
         prepared = await_invitation(owner_url, request_id, lambda value: isinstance(value.get("invitation"), str))
         database = hex32_id(prepared.get("databaseId"), "invitation_database")
         invitation = prepared["invitation"]
-        require(prepared.get("role") == "submit", "invitation_default_role")
-        require(any(item.get("id") == database and item.get("name") == "People invitation canvas"
+        require(prepared.get("role") == role,
+                "invitation_selected_read_role" if role == "read" else "invitation_default_role")
+        require(any(item.get("id") == database and item.get("name") == canvas_name
                     for item in canvas_http(owner_url, "/api/canvases").get("canvases", [])),
                 "invitation_friendly_canvas_name")
         require(canvas_http(owner_url, "/api/info")["info"]["database_id"] == active_before,
                 "invitation_create_preserves_active_canvas")
         sticky = vectorplace(publisher, "sticky", "--title", "People invitation proof", "--text",
                              "Canvas content delivered through a People invitation", "--db", database, "--json")
+        initial = sticky.get("element")
+        require(sticky.get("status") == "applied" and isinstance(initial, dict)
+                and all(isinstance(initial.get(field), str) and initial[field]
+                        for field in ("element_id", "tile_key", "range_key", "element_title", "created_by")),
+                "invitation_initial_canvas_element")
+        expected_initial = {field: initial[field]
+                            for field in ("element_id", "tile_key", "range_key", "element_title", "created_by")}
         copied = browser.action("copy")
         require(copied.get("invitationSha256") == hashlib.sha256(invitation.encode()).hexdigest(),
                 "invitation_browser_copy_material")
@@ -301,7 +310,7 @@ def invitation_flow(publisher, invitee, root, environment, browser, invitee_key)
     # The publisher worker is gone, so the real recipient must wait after Join.
     browser.action("offline")
     with canvas_server(invitee, root, "invite-recipient") as joiner_url:
-        browser.action("preview", url=joiner_url, name="Invited canvas")
+        browser.action("preview", url=joiner_url, name="Invited canvas", role=role)
         require(not canvas_http(joiner_url, "/api/invitations").get("operations"),
                 "invitation_preview_does_not_join")
         joined = browser.action("join")
@@ -312,7 +321,7 @@ def invitation_flow(publisher, invitee, root, environment, browser, invitee_key)
         with canvas_server(publisher, root, "invite-owner-resume") as owner_url:
             resumed = await_invitation(owner_url, request_id, lambda value: value.get("inviteId") == prepared.get("inviteId"))
             require(resumed.get("databaseId") == database, "invitation_create_resume")
-            require(any(item.get("id") == database and item.get("name") == "People invitation canvas"
+            require(any(item.get("id") == database and item.get("name") == canvas_name
                         for item in canvas_http(owner_url, "/api/canvases").get("canvases", [])),
                     "invitation_friendly_name_resume")
             received = await_invitation(joiner_url, join_id, lambda value: value.get("status") == "ready")
@@ -322,9 +331,15 @@ def invitation_flow(publisher, invitee, root, environment, browser, invitee_key)
             require((selected.get("info") or {}).get("connection_state") == "ready", "invitation_canvas_ready")
             require((selected.get("info") or {}).get("database_name") == "Invited canvas",
                     "invitation_friendly_join_name")
-            until("invitation_canvas_data",
-                  lambda: any(item.get("element_title") == "People invitation proof"
-                              for item in canvas_http(joiner_url, "/api/elements").get("elements", [])), bool)
+            until("invitation_canvas_exact_data",
+                  lambda: exact_published_element(joiner_url, expected_initial), bool)
+            if role == "read":
+                reader_refused(invitee, database)
+                require(not any(item.get("element_title") == "Reader sticky"
+                                for item in canvas_http(owner_url, "/api/elements").get("elements", [])),
+                        "invitation_reader_no_publisher_record")
+                summary("- Read-role recipient mutation is refused without an extra element on either replica: **pass**")
+                return
             # A submit invitation may propose changes but cannot directly write
             # the publisher's canvas. Use the installed VectorPlace command,
             # then require the ordinary owner-side settlement to make the
@@ -381,9 +396,26 @@ def invitation_flow(publisher, invitee, root, environment, browser, invitee_key)
             "- Prepare an invitation without contact exchange: **pass**\n"
             "- Unpaid recipient joins through People: **pass**\n"
             "- Exact canvas opens with verified initial data: **pass**\n"
-            "- Submit-role recipient proposal settles and is visible to publisher and recipient: **pass**\n"
+            f"- {role}-role recipient behavior: **pass**\n"
             "- Later publisher update reaches the recipient through ordinary sharing: **pass**\n"
             "- Publisher and recipient server restart retain their operations: **pass**\n")
+
+
+def write_preview_flow(publisher, invitee, root, browser):
+    """Use the actual new-canvas browser control to check write invitation wording."""
+    with canvas_server(publisher, root, "invite-write-preview-owner") as owner_url:
+        started = browser.action("create", url=owner_url, name="Write preview canvas", role="write")
+        request_id = started.get("operationId")
+        require(isinstance(request_id, str), "invitation_write_create_handle")
+        prepared = await_invitation(owner_url, request_id,
+                                   lambda value: isinstance(value.get("invitation"), str))
+        require(prepared.get("role") == "write", "invitation_write_role")
+        browser.action("copy")
+    with canvas_server(invitee, root, "invite-write-preview-recipient") as joiner_url:
+        browser.action("preview", url=joiner_url, name="Write preview canvas", role="write")
+        require(not canvas_http(joiner_url, "/api/invitations").get("operations"),
+                "invitation_write_preview_does_not_join")
+    summary("- Write-role selector creates an edit invitation and preview says Can edit any item: **pass**")
 
 def people_ci_helper(name):
     # Load the shared helper from the exact reviewed People checkout, not a
@@ -429,7 +461,11 @@ def main():
                 with running(invitee):
                     invitee_key = node_key(programs, invitee, root, "invitee")
                     with BrowserOperation(root) as browser:
-                        invitation_flow(publisher, invitee, root, environment, browser, invitee_key)
+                        write_preview_flow(publisher, invitee, root, browser)
+                        invitation_flow(publisher, invitee, root, environment, browser, invitee_key,
+                                        role="read", canvas_name="Read invitation canvas")
+                        invitation_flow(publisher, invitee, root, environment, browser, invitee_key,
+                                        role="submit", canvas_name="People invitation canvas")
     report("Managed app servers and generated daemons stopped; temporary homes removed.")
 
 

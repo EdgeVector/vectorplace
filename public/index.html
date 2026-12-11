@@ -831,10 +831,16 @@
             <div class="modal-field-label">Create New Canvas</div>
             <div class="inline-form-row">
               <input id="canvas-create-name" type="text" maxlength="64" class="modal-input" placeholder="New canvas name (e.g. Q4 Architecture)…" />
+              <label class="sr-only" for="canvas-create-role">Invitation access</label>
+              <select id="canvas-create-role" class="modal-select canvas-create-role" aria-describedby="canvas-create-access-help">
+                <option value="read">Can view</option>
+                <option value="submit" selected>Can propose</option>
+                <option value="write">Can edit</option>
+              </select>
               <button id="canvas-create-btn" type="button" class="btn btn-primary btn-sm">Create &amp; copy invite</button>
               <button id="canvas-create-local-btn" type="button" class="btn btn-secondary btn-sm">Create only</button>
             </div>
-            <div class="muted-hint">Invites let someone propose additions and edits to their own items. People manages access; keep VectorPlace running while they join.</div>
+            <div id="canvas-create-access-help" class="muted-hint" aria-live="polite">Can propose additions and edits to their own items. People manages access; keep VectorPlace running while they join.</div>
           </div>
 
           <div class="modal-section">

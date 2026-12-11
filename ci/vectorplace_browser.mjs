@@ -29,7 +29,7 @@ let invitationForJoin;
 const calls = new Map();
 const failures = new Set(['cdp_timeout', 'cdp_refused', 'cdp_closed', 'browser_start', 'browser_connect',
   'browser_script', 'browser_button', 'browser_origin', 'browser_page_ready', 'browser_modal',
-  'browser_create_progress', 'browser_copy_fallback', 'browser_copy_result', 'browser_offline_error',
+  'browser_create_progress', 'browser_create_role', 'browser_copy_fallback', 'browser_copy_result', 'browser_offline_error',
   'browser_invitation_preview', 'browser_waiting', 'browser_resume_operation', 'browser_canvas_ready',
   'browser_action', 'browser_cleanup', 'browser_redaction', 'browser_clipboard', 'browser_invitation_missing']);
 
@@ -178,6 +178,10 @@ async function action(input) {
     const page = await open('publisher', input.url);
     await click(page, '#canvas-tab-list');
     await fill(page, '#canvas-create-name', input.name);
+    if (input.role) {
+      await evaluate(page, `(()=>{const select=document.querySelector('#canvas-create-role');select.value=${JSON.stringify(input.role)};select.dispatchEvent(new Event('change',{bubbles:true}));return select.value})()`);
+      await wait(page, `document.querySelector('#canvas-create-role').value===${JSON.stringify(input.role)}`, 'browser_create_role');
+    }
     await click(page, '#canvas-create-btn');
     try {
       await wait(page, `!!document.querySelector('.invitation-operation[data-operation-id]')`, 'browser_create_progress');
@@ -232,7 +236,8 @@ async function action(input) {
     if (!invitationForJoin) throw new Error('browser_invitation_missing');
     await fill(page, '#canvas-join-link', invitationForJoin);
     await fill(page, '#canvas-join-name', input.name);
-    await wait(page, `!document.querySelector('#canvas-join-btn').disabled && ['Invitation and access expire','Publisher:','Can propose'].every(t=>document.querySelector('#canvas-invitation-preview').textContent.includes(t))`, 'browser_invitation_preview');
+    const access = input.role === 'read' ? 'Can view' : input.role === 'write' ? 'Can edit any item' : 'Can propose';
+    await wait(page, `!document.querySelector('#canvas-join-btn').disabled && ['Invitation and access expire','Publisher:',${JSON.stringify(access)}].every(t=>document.querySelector('#canvas-invitation-preview').textContent.includes(t))`, 'browser_invitation_preview');
     return { screenshot: await picture(page, 'recipient-preview') };
   }
   if (input.action === 'join') {

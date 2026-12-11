@@ -4067,6 +4067,11 @@ body.theme-light .lsb-clear-btn:hover {
   transition: border-color 120ms ease;
 }
 
+.canvas-create-role {
+  flex: 0 1 150px;
+  min-width: 112px;
+}
+
 .modal-input.mono,
 .modal-textarea.mono {
   font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;

@@ -283,6 +283,8 @@ export function createModals(ctx) {
   const canvasPanelShare = document.getElementById('canvas-panel-share');
   const canvasListEl = document.getElementById('canvas-list');
   const canvasCreateInput = document.getElementById('canvas-create-name');
+  const canvasCreateRole = document.getElementById('canvas-create-role');
+  const canvasCreateAccessHelp = document.getElementById('canvas-create-access-help');
   const canvasCreateBtn = document.getElementById('canvas-create-btn');
   const canvasCreateLocalBtn = document.getElementById('canvas-create-local-btn');
   const canvasJoinLinkInput = document.getElementById('canvas-join-link');
@@ -297,6 +299,16 @@ export function createModals(ctx) {
   const grantRoleSelect = document.getElementById('grant-role');
   const grantPeriodSelect = document.getElementById('grant-period');
   const grantSubmitBtn = document.getElementById('grant-submit-btn');
+
+  const invitationAccessDescriptions = {
+    read: 'Can view this canvas. People manages access; keep VectorPlace running while they join.',
+    submit: 'Can propose additions and edits to their own items. People manages access; keep VectorPlace running while they join.',
+    write: 'Can edit any item on this canvas. People manages access; keep VectorPlace running while they join.',
+  };
+
+  function updateCanvasCreateAccessHelp() {
+    canvasCreateAccessHelp.textContent = invitationAccessDescriptions[canvasCreateRole.value] || invitationAccessDescriptions.submit;
+  }
 
   function setCanvasTab(tab) {
     const isShare = tab === 'share';
@@ -580,7 +592,7 @@ export function createModals(ctx) {
     canvasCreateLocalBtn.disabled = true;
     try {
       if (invite) {
-        await invitations.createCanvas(name);
+        await invitations.createCanvas(name, canvasCreateRole.value);
         canvasCreateInput.value = '';
         return;
       }
@@ -601,6 +613,8 @@ export function createModals(ctx) {
   }
   canvasCreateBtn.addEventListener('click', () => void createCanvas(true));
   canvasCreateLocalBtn.addEventListener('click', () => void createCanvas(false));
+  canvasCreateRole.addEventListener('change', updateCanvasCreateAccessHelp);
+  updateCanvasCreateAccessHelp();
 
   canvasCreateInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') canvasCreateBtn.click();

@@ -215,9 +215,9 @@ export function createInvitationPanel(ctx) {
     finally { refreshing = false; }
   }
 
-  async function createCanvas(name) {
-    const id = requestId(`create:name:${name}`);
-    const operation = await call('/api/invitations/create', { requestId: id, name, role: 'submit' });
+  async function createCanvas(name, role = 'submit') {
+    const id = requestId(`create:name:${name}:role:${role}`);
+    const operation = await call('/api/invitations/create', { requestId: id, name, role });
     copyWhenReady = operation.operationId;
     ctx.showSharing();
     rendered = ''; await refresh();
