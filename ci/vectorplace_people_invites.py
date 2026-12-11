@@ -43,6 +43,23 @@ INVITE_REASONS = {"native_refusal", "mailbox_origin_unavailable", "mailbox_confi
                   "app_database_binding_mismatch", "native_transport", "people_command", "type_error",
                   "local_state_error", "invalid_request", "permission_denied", "conflict", "busy", "no_cloud_account"}
 
+STARTUP_REFUSALS = (
+    "app_registration_missing", "paid_account_required", "permission_denied",
+    "no_cloud_account", "mailbox_configuration", "native_transport",
+)
+
+
+def startup_diagnostic(log, *, flow, node, exit_code):
+    """Return closed, non-secret startup fields; never return arbitrary log text."""
+    observed = log.read_text(encoding="utf-8", errors="replace")[:65536].lower()
+    refusal = next((label for label in STARTUP_REFUSALS if label in observed), None)
+    return {
+        "flow": flow,
+        "node": node,
+        "exit": exit_code if isinstance(exit_code, int) else "running",
+        "refusal": refusal or ("process_exit" if isinstance(exit_code, int) else "ready_timeout"),
+    }
+
 
 class BrowserOperation:
     """One real Chrome session; private stdin/stdout never become CI logs."""
@@ -156,15 +173,9 @@ def canvas_server(node, root, name, *, crash=False):
                     break
                 time.sleep(0.5)
             if address is None:
-                # The operational proof owns this temporary log. Surface a
-                # bounded, capability-redacted tail only when startup fails so
-                # the trusted workflow can identify the app-side producer
-                # failure without exposing a private invitation.
-                startup_tail = log.read_text(encoding="utf-8", errors="replace")[-2048:]
-                startup_tail = re.sub(r"people-invite-v1\.[A-Za-z0-9._~-]+", "[private invitation redacted]", startup_tail)
+                diagnostic = startup_diagnostic(log, flow=name, node=node.name, exit_code=process.poll())
                 require(False, "invitation_server_start",
-                        detail=(f"The managed VectorPlace server did not become ready (exit={process.poll()}). "
-                                f"Startup tail: {startup_tail or '[no output]'}"))
+                        detail="Managed VectorPlace startup classification: " + json.dumps(diagnostic, sort_keys=True))
             yield address
         finally:
             # The launcher can supervise Bun. Signal this exact owned group so

@@ -221,6 +221,7 @@ export function createInvitationPanel(ctx) {
     copyWhenReady = operation.operationId;
     ctx.showSharing();
     rendered = ''; await refresh();
+    return operation.operationId;
   }
 
   async function join(invitation, name) {

@@ -184,14 +184,13 @@ async function action(input) {
     const page = await open('publisher', input.url);
     await click(page, '#canvas-tab-list');
     await fill(page, '#canvas-create-name', input.name);
-    const existing = await evaluate(page, `[...document.querySelectorAll('.invitation-operation[data-operation-id]')].map(e=>e.dataset.operationId)`);
     if (input.selectRole) {
       await evaluate(page, `(()=>{const select=document.querySelector('#canvas-create-role');select.value=${JSON.stringify(input.selectRole)};select.dispatchEvent(new Event('change',{bubbles:true}));return select.value})()`);
       await wait(page, `document.querySelector('#canvas-create-role').value===${JSON.stringify(input.selectRole)}`, 'browser_create_role');
     }
     await click(page, '#canvas-create-btn');
     try {
-      await wait(page, `(()=>{const before=new Set(${JSON.stringify(existing)});return [...document.querySelectorAll('.invitation-operation[data-operation-id]')].some(e=>!before.has(e.dataset.operationId))})()`, 'browser_create_progress');
+      await wait(page, `/^[0-9a-f-]{36}$/i.test(document.querySelector('#canvas-create-btn').dataset.completedOperationId||'')`, 'browser_create_progress');
     } catch (error) {
       // Closed flags and a redacted view locate the real failure without form contents.
       error.diagnostic = { ...network.get(page) };
@@ -210,7 +209,8 @@ async function action(input) {
       catch { error.diagnostic.screenshotUnavailable = true; }
       throw error;
     }
-    const operationId = await evaluate(page, `(()=>{const before=new Set(${JSON.stringify(existing)});return [...document.querySelectorAll('.invitation-operation[data-operation-id]')].map(e=>e.dataset.operationId).find(id=>!before.has(id))})()`);
+    const operationId = await evaluate(page, `document.querySelector('#canvas-create-btn').dataset.completedOperationId`);
+    await wait(page, `!!document.querySelector('.invitation-operation[data-operation-id='+JSON.stringify(${JSON.stringify(operationId)})+']')`, 'browser_create_progress');
     const screenshot = await picture(page, pictureName(input, 'publisher-create-progress'));
     return { operationId, screenshot };
   }
@@ -268,7 +268,7 @@ async function action(input) {
     await wait(page, `document.querySelector(${JSON.stringify(row)}+' strong')?.textContent==='Ready' && document.querySelector('#canvas-name-label').textContent==='Invited canvas'`, 'browser_canvas_ready');
     const screenshot = await picture(page, pictureName(input, input.action === 'resume' ? 'recipient-reopened-ready' : 'recipient-ready'));
     await click(page, '#canvas-modal-close');
-    await picture(page, pictureName(input, 'recipient-canvas-ready'));
+    await picture(page, pictureName(input, `recipient-canvas-${input.action}`));
     return { screenshot };
   }
   throw new Error('browser_action');

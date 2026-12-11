@@ -590,9 +590,11 @@ export function createModals(ctx) {
     showCanvasError('');
     canvasCreateBtn.disabled = true;
     canvasCreateLocalBtn.disabled = true;
+    delete canvasCreateBtn.dataset.completedOperationId;
     try {
       if (invite) {
-        await invitations.createCanvas(name, canvasCreateRole.value);
+        const operationId = await invitations.createCanvas(name, canvasCreateRole.value);
+        canvasCreateBtn.dataset.completedOperationId = operationId;
         canvasCreateInput.value = '';
         return;
       }
