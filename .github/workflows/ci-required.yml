@@ -144,6 +144,11 @@ jobs:
         with:
           app-id: people
           path: people-source
+          # People 1.3.0 and later are app API 2 listings; the action's default list is app API 1.
+          api-version: "2"
+          # No stable app API 2 list exists until a stable LastDB with app API 2 ships, so read
+          # the next list; return to the default stable channel after that release.
+          channel: next
       - name: Use the People release
         env:
           PEOPLE_PATH: ${{ steps.people.outputs.path }}
