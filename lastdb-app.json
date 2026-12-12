@@ -60,8 +60,7 @@
         "primary": {
           "kind": "hash_range",
           "range_type": "String"
-        },
-        "alternates": {}
+        }
       },
       "fields": [
         "element_id",
