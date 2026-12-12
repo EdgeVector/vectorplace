@@ -167,15 +167,11 @@ def wait_title(session, node, database, title, stage):
 
 
 def wait_range(session, node, database, range_key, stage):
+    """Poll a fresh `vectorplace list` until the element with this range key is on the node."""
     started = time.monotonic()
-    payload = session.vectorplace_json(
-        node, "wait-sync", "--db", database, "--range", range_key,
-        "--timeout-ms", str(SYNC_SECONDS * 1000),
-        allow_failure=True, timeout=SYNC_SECONDS + 30,
-    )
-    if not isinstance(payload, dict) or payload.get("synced") is not True:
-        fail(stage, f"wait-sync missed range={range_key}: {payload}")
-    elapsed = float(payload.get("elapsed_ms", (time.monotonic() - started) * 1000)) / 1000.0
+    until(stage, lambda: list_elements(session, node, database),
+          lambda elements: any(el.get("range_key") == range_key for el in elements))
+    elapsed = time.monotonic() - started
     report(f"{stage}: range `{range_key[:24]}…` on `{node}` in {elapsed:.1f}s.")
     return elapsed
 
