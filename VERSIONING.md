@@ -18,4 +18,4 @@ An incompatible public change increments the experimental minor version after co
 
 ## Version sources and release evidence
 
-`lastdb-app.json` and `package.json` declare the app release version; runtime `vectorplace --version` and `bin/vectorplace --version` derive from `lastdb-app.json`. `scripts/check-app-versioning.py` verifies source alignment in `ci-required.yml` (`qualify`), while the required `org-share` job exercises publisher, writer, and reader sharing on a released LastDB node with loopback `reference_relay`.
+`lastdb-app.json` and `package.json` declare the app release version; runtime `vectorplace --version` and `bin/vectorplace --version` derive from `lastdb-app.json`. `scripts/check-app-versioning.py` verifies source alignment in `ci-required.yml` (`qualify`), while the required `org-share` job exercises publisher, writer, and reader sharing on a released LastDB with `lastdb dev up --preset org` and its loopback dev relay.

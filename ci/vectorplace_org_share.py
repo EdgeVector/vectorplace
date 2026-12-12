@@ -1,343 +1,155 @@
 #!/usr/bin/env python3
-"""Prove VectorPlace Org sharing on a local loopback reference_relay with released LastDB.
+"""Prove VectorPlace Org sharing on a local `lastdb dev` Org session with released LastDB.
 
-Modeled on EdgeVector/people's people-org reference_relay recipe: fresh offline
-homes (`admin backup init`), publisher with `LASTDB_DEV_LOCAL_RELAY=1` against a
-source-matched loopback `reference_relay` (`http://127.0.0.1:<port>`), unpaid
-writer + reader members (no cloud accounts on any node), People Org
-create/grant/invite/accept, then VectorPlace canvas edits must sync both ways
-and a reader write must be refused. Hard-fails; zero AWS traffic, zero repo
-secrets, no retries that hide a failure beyond the bounded sync waits.
+`lastdb dev up --preset org --people-source <People release>` starts the owner,
+writer, contributor and reader nodes on fresh homes and a loopback `lastdb
+dev-relay`, and People's developer preset creates the Org database and grants
+each member its role (write, submit, read). No node holds a cloud account.
+
+This recipe installs VectorPlace from this checkout on the owner (the
+publisher), the writer and the reader with `lastdb dev install`, and runs it
+with `lastdb dev exec --as-app vectorplace`. Canvas edits must sync both ways
+between publisher and writer, reach the reader, and a reader write must be
+refused. Hard-fails; zero AWS traffic, zero repo secrets, no retries that hide
+a failure beyond the bounded sync waits.
 """
 
 from __future__ import annotations
 
 import argparse
-import base64
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 import time
-
-from node import OwnedNode, Programs
-from share_node import (
-    await_empty_grants,
-    connect,
-    ensure_relay,
-    hex32_id,
-    local_node,
-    no_cloud_account,
-    node_key,
-    report,
-    until,
-)
-from support import OperationError, decode_json, failure, require, running, summary
 
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = "vectorplace"
-RECEIPT = "lastdb-app-install.json"
-MIN_PEOPLE = (1, 1, 0)
 SYNC_SECONDS = 150
+ROLES = {"owner": "owner", "writer": "write", "reader": "read"}
+
+
+class Failure(Exception):
+    pass
+
+
+def report(line):
+    print(line, flush=True)
+
+
+def summary(text):
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if path:
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(text + "\n")
 
 
 def fail(code, detail=""):
-    raise OperationError(code, command_output=(detail, ""))
+    raise Failure(f"{code}: {detail}" if detail else code)
 
 
-def version_tuple(text):
-    parts = []
-    for item in text.split(".")[:3]:
-        require(item.isdigit(), "version_parse", detail=text)
-        parts.append(int(item))
-    while len(parts) < 3:
-        parts.append(0)
-    return tuple(parts)
+class Session:
+    """One `lastdb dev` session in this checkout."""
+
+    def __init__(self, cli):
+        self.cli = str(cli)
+
+    def dev(self, *arguments, timeout=600, check=True):
+        result = subprocess.run([self.cli, "dev", *arguments], cwd=ROOT, capture_output=True, text=True,
+                                stdin=subprocess.DEVNULL, timeout=timeout)
+        if check and result.returncode != 0:
+            fail("lastdb_dev_failed", f"lastdb dev {' '.join(arguments[:2])} exit={result.returncode} "
+                                      f"stderr={result.stderr[-1500:]} stdout={result.stdout[-500:]}")
+        return result
+
+    def dev_json(self, *arguments):
+        stdout = self.dev(*arguments, "--json").stdout
+        try:
+            return json.loads(stdout)
+        except ValueError:
+            fail("lastdb_dev_json", f"lastdb dev {arguments[0]} printed {stdout[:400]!r}")
+
+    def vectorplace(self, node, *arguments, timeout=180):
+        """Run this checkout's launcher as the installed app on one node."""
+        command = ["exec", "--as-app", APP, node, "--", str(ROOT / "bin" / APP), *arguments]
+        try:
+            return self.dev(*command, timeout=timeout, check=False)
+        except subprocess.TimeoutExpired as error:
+            fail("vectorplace_deadline", f"node={node} args={arguments[:1]} out={str(error.stdout)[-400:]}")
+
+    def vectorplace_json(self, node, *arguments, timeout=180, allow_failure=False):
+        result = self.vectorplace(node, *arguments, timeout=timeout)
+        if result.returncode != 0 and not allow_failure:
+            fail("vectorplace_failed", f"node={node} {arguments[0]} exit={result.returncode} "
+                                       f"stderr={result.stderr[-600:]} stdout={result.stdout[-400:]}")
+        payload = decode_last_json(result.stdout)
+        if payload is None and not allow_failure:
+            fail("vectorplace_invalid_json", f"node={node} {arguments[0]} stdout={result.stdout[-400:]}")
+        return payload
 
 
-def people_root():
-    path = Path(os.environ.get("PEOPLE_SOURCE", "")).resolve()
-    require(path.is_dir() and (path / "lastdb-app.json").is_file() and (path / "src/people").is_file(),
-            "people_source_missing")
-    return path
-
-
-def people_version(source):
-    version = json.loads((source / "lastdb-app.json").read_text(encoding="utf-8"))["version"]
-    require(version_tuple(version) >= MIN_PEOPLE, "people_version_too_old",
-            detail=f"People {version} is below required 1.1.0")
-    return version
-
-
-def apps_dir(node):
-    # Same layout as people_app.apps_dir: one apps tree beside the role homes.
-    return node.home.parent / "apps"
-
-
-def write_receipt(current, source, manifest):
-    current.mkdir(parents=True, mode=0o700, exist_ok=True)
-    link = current / "source"
-    if link.exists() or link.is_symlink():
-        link.unlink()
-    link.symlink_to(source)
-    blank = "0" * 40
-    sha = blank
-    try:
-        sha = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"],
-                                      text=True, timeout=20).strip()
-    except (subprocess.SubprocessError, OSError):
-        pass
-    # ManagedSchemaSetFile is `"*"` or a name→definition-id map — never a bare
-    # name list. People's CI receipt uses `"*"`; place_schemas then posts every
-    # manifest schema onto the Org database during `app prepare`.
-    extensions = list(manifest.get("access", {}).get("extensions") or [])
-    listing = {
-        "app_id": manifest["app_id"], "channel": "next", "app_version": manifest["version"],
-        "source": manifest.get("source") or f"https://github.com/EdgeVector/{manifest['app_id']}.git",
-        "sha": sha, "api_version": manifest["app_api_version"], "lastdb_build": "ci",
-        "publisher_account": "0" * 32, "publisher_key": "ci", "publisher_sig": "ci",
-        "status": "listed", "published_at": "2026-12-05T00:00:00Z",
-        "access": {"read": "*", "write": "*", "extensions": extensions},
-        "dependencies": manifest.get("dependencies") or {},
-    }
-    receipt = {
-        "app_id": manifest["app_id"], "sha": sha, "version": manifest["version"], "channel": "next",
-        "index": "ci", "trust": "ci", "publisher": "ci", "consent_hash": "0" * 64,
-        "inactive": False, "installed_at": "2026-12-05T00:00:00Z", "listing": listing,
-    }
-    (current / RECEIPT).write_text(json.dumps(receipt), encoding="utf-8")
-
-
-def register_app(node, app_id, source, manifest):
-    """Lay out the launcher tree and register the app on this node's owner socket.
-
-    LastDB requires `data` to be exactly `<apps>/<app>/data` (absolute, real
-    directory, outside the home). Homes share one apps tree, so the directory
-    is created once and re-used on later nodes.
-    """
-    apps = apps_dir(node)
-    current = apps / app_id / "current"
-    write_receipt(current, source, manifest)
-    link = apps / "bin" / app_id
-    link.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
-    if link.exists() or link.is_symlink():
-        link.unlink()
-    link.symlink_to(node.programs.directory / "lastdb")
-    # Must end with `<app>/data`; a per-home child fails register with HTTP 400.
-    data = apps / app_id / "data"
-    data.mkdir(parents=True, mode=0o700, exist_ok=True)
-    (data / "tmp").mkdir(mode=0o700, exist_ok=True)
-    access = manifest["access"]
-    body = {
-        "app": app_id,
-        "app_api_version": manifest["app_api_version"],
-        "access": {
-            "read": access["read"],
-            "write": access["write"],
-            "extensions": access.get("extensions") or [],
-        },
-        "data": str(data.resolve()),
-    }
-    reply = owner_post(node, "/api/apps/register", body)
-    require(isinstance(reply, dict) and reply.get("app") == app_id, f"{app_id}_app_register",
-            detail=json.dumps(reply)[:400] if reply is not None else "empty")
-    return link, data
-
-
-def owner_post(node, path, body):
-    """POST on the owner socket and keep the response body in failure detail."""
-    from harness import UnixConnection as Connection
-
-    connection = Connection(node.socket, timeout=30)
-    payload = json.dumps(body, separators=(",", ":")).encode()
-    headers = {"X-LastDB-Client": "cloud-backup-ci", "Content-Type": "application/json"}
-    try:
-        connection.request("POST", path, payload, headers)
-        response = connection.getresponse()
-        raw = response.read(65537)
-        text = raw.decode(errors="replace")
-        if response.status != 200:
-            raise OperationError(
-                "socket_http_status",
-                socket_refusal={"operation": path, "status": response.status, "reason": "unrecognized"},
-                command_output=(text[:2000], json.dumps(body)[:400]),
-            )
-        require(len(raw) <= 65536, "socket_json_size")
-        return decode_json(raw)
-    finally:
-        connection.close()
-
-
-def install_people(node, source):
-    """Register People from its release checkout (people CI prepare_launcher pattern)."""
-    import people_app
-
-    # people_app.ROOT is derived from people_app.py's path. The workflow checks out
-    # that release into PEOPLE_SOURCE and puts its ci/ on PYTHONPATH.
-    require(Path(people_app.ROOT).resolve() == source.resolve(), "people_root_mismatch",
-            detail=f"people_app.ROOT={people_app.ROOT} PEOPLE_SOURCE={source}")
-    people_app.prepare_launcher(node)
-    version = people_version(source)
-    report(f"Installed People {version} from release source (required >=1.1.0).")
-    return version
-
-
-def install_vectorplace(node):
-    manifest = json.loads((ROOT / "lastdb-app.json").read_text(encoding="utf-8"))
-    require(manifest.get("app_id") == APP, "vectorplace_manifest")
-    link, data = register_app(node, APP, ROOT, manifest)
-    report(f"Registered VectorPlace {manifest['version']} from this checkout on `{node.home.name}`.")
-    return link, data
-
-
-def launcher_env(node):
-    env = dict(node.programs.environment)
-    env["LASTDB_APPS_ROOT"] = str(apps_dir(node))
-    env["LASTDB_HOME"] = str(node.home)
-    env["PATH"] = os.pathsep.join((str(node.programs.directory), str(apps_dir(node) / "bin"), env.get("PATH", "")))
-    return env
-
-
-
-def people(node, *arguments, stdin=None):
-    from people_app import people as people_cmd
-    return people_cmd(node, *arguments, stdin=stdin)
-
-
-def vectorplace(node, *arguments, timeout=180, allow_failure=False):
-    """Run VectorPlace through the restricted apps/bin launcher.
-
-    Invoking `apps/bin/vectorplace` (a lastdb symlink) makes LastDB resolve the
-    home from LASTDB_HOME and exec the app. Do not pass `--data-dir` / `--lastdb`
-    on that argv: they are forwarded into app.ts and become "Unknown command".
-    """
-    link = apps_dir(node) / "bin" / APP
-    command = [str(link), *arguments]
-    try:
-        result = subprocess.run(command, capture_output=True, env=launcher_env(node), timeout=timeout)
-    except subprocess.TimeoutExpired as error:
-        raise OperationError("vectorplace_deadline",
-                             command_output=(str(error.stderr or b""), str(error.stdout or b""))) from error
-    stdout = result.stdout.decode(errors="replace")
-    stderr = result.stderr.decode(errors="replace")
-    if result.returncode != 0 and not allow_failure:
-        raise OperationError(
-            "vectorplace_failed",
-            command_output=(stderr, stdout),
-            cli_refusal={"exit_code": result.returncode, "stderr_tail": stderr[-400:]},
-        )
-    if not stdout.strip():
-        if allow_failure:
-            return {"ok": False, "exit_code": result.returncode, "stderr": stderr[-400:]}
+def decode_last_json(stdout):
+    text = stdout.strip()
+    if not text:
         return None
     try:
-        payload = decode_json(stdout.encode())
-    except OperationError:
-        payload = None
-        for line in reversed(stdout.splitlines()):
-            line = line.strip()
-            if line.startswith("{"):
-                payload = decode_json(line.encode())
-                break
-        if payload is None:
-            raise OperationError("vectorplace_invalid_json", command_output=(stderr, stdout))
-    if isinstance(payload, dict):
-        payload = dict(payload)
-        payload["_exit_code"] = result.returncode
-    return payload
+        return json.loads(text)
+    except ValueError:
+        pass
+    for line in reversed(text.splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                return json.loads(line)
+            except ValueError:
+                return None
+    return None
 
 
-def create_org(publisher, name):
-    created = people(publisher, "db", "create", name, "--org")
-    database = hex32_id(created.get("id") or created.get("databaseId"), "org_database")
-    if created.get("default") is not False or (created.get("may") or {}).get("grant") is not True:
-        fail("org_database", "create --org did not return an owned grantable database")
-    report(f"Created Org database `{database}` as `{name}`.")
-    return database
+def until(stage, read, done, seconds=SYNC_SECONDS):
+    deadline = time.monotonic() + seconds
+    last = None
+    while time.monotonic() < deadline:
+        last = read()
+        if done(last):
+            return last
+        time.sleep(1)
+    fail(stage, f"timed out after {seconds}s; last={str(last)[:400]}")
 
 
-def grant_role(publisher, database, person, role):
-    preview = people(publisher, "grant", "set", database, person, "--role", role)
-    token = preview.get("token")
-    if preview.get("applied") is not False or not isinstance(token, str) or not token:
-        fail("grant_preview", f"role={role} applied={preview.get('applied')}")
-    applied = people(publisher, "grant", "set", database, person, "--role", role,
-                     "--apply", "--token", token)
-    if applied.get("applied") is not True:
-        # Chain can move under renewal; retry once through documented People path.
-        applied = people(publisher, "db", "retry", database)
-    if applied.get("applied") is not True and not any(
-            row.get("status") == "confirmed"
-            for row in (applied.get("databases") or []) if row.get("databaseId") == database):
-        fail("grant_apply", f"role={role} result={json.dumps(applied)[:300]}")
-    report(f"Granted `{role}` to `{person}`.")
+def require_local_session(status):
+    """The session syncs over its own loopback relay, and no node holds a cloud account."""
+    relay = status.get("relay") or {}
+    url = relay.get("url") or ""
+    if relay.get("kind") != "local" or relay.get("running") is not True \
+            or not re.fullmatch(r"http://127\.0\.0\.1:[1-9][0-9]{0,4}", url):
+        fail("relay_not_loopback", json.dumps(relay))
+    nodes = {row["name"]: row for row in status.get("nodes") or []}
+    for name in ROLES:
+        row = nodes.get(name)
+        if not row or row.get("ready") is not True:
+            fail("node_not_ready", f"{name}: {row}")
+        if row.get("account"):
+            fail("node_has_cloud_account", name)
+    database = status.get("database") or ""
+    if not re.fullmatch(r"[0-9a-f]{64}", database):
+        fail("org_database", f"session database {database!r}")
+    return url, database
 
 
-def lastdb_json_first_line(node, *arguments, code="lastdb_share_failed", timeout=30):
-    """Run an official `lastdb` CLI subcommand and decode its JSON reply line."""
-    command = [str(node.programs.directory / "lastdb"), "--data-dir", str(node.home), *arguments]
-    result = subprocess.run(command, capture_output=True, text=True,
-                            env=node.programs.environment, timeout=timeout)
-    if result.returncode != 0:
-        raise OperationError(code, command_output=(result.stderr, result.stdout))
-    for line in result.stdout.splitlines():
-        text = line.strip()
-        if text.startswith("{"):
-            return decode_json(text.encode())
-    fail(code, f"no JSON line in output: {result.stdout[:240]}")
+def require_role(session, node, database):
+    info = session.vectorplace_json(node, "status", "--db", database, "--json")
+    if info.get("database_id") != database or info.get("role") != ROLES[node]:
+        fail("role_mismatch", f"{node}: database={info.get('database_id')} role={info.get('role')} "
+                              f"error={info.get('last_error')}")
+    report(f"`{node}` sees the Org canvas as `{ROLES[node]}`.")
 
 
-def handoff(publisher, member, database, person, publisher_key, local_name, role, key):
-    # Mint the open read link via the official `lastdb share link` CLI and verify
-    # the embedded publisher/database identity before handing it off. (People's
-    # `invite` wrapper currently fails on macOS under LastDB #2271's Seatbelt
-    # sandbox because People's `own_key()` shells out to `lastdb share contact`
-    # against LASTDB_HOME; tracked in papercuts for EdgeVector/people.)
-    del key
-    minted = lastdb_json_first_line(publisher, "share", "link", database, code="share_link_failed")
-    link = minted.get("link")
-    if (minted.get("databaseId") != database or not isinstance(link, str)
-            or not link.startswith("lastdb-read-v1.")):
-        fail("invite", f"person={person} share link mismatch")
-    body = link[len("lastdb-read-v1."):]
-    padded = body + "=" * (-len(body) % 4)
-    decoded = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")))
-    if decoded.get("database") != database or decoded.get("publisher") != publisher_key:
-        fail("invite", f"person={person} link publisher/database mismatch")
-    accepted = lastdb_json_first_line(
-        member, "share", "accept", "--link", link, "--name", local_name,
-        code="share_accept_failed",
-    )
-    accepted_db = accepted.get("database") if isinstance(accepted.get("database"), dict) else accepted
-    accepted_id = accepted_db.get("id") or accepted_db.get("databaseId")
-    if accepted_id != database:
-        fail("accept", f"person={person} accepted id mismatch: {accepted}")
-    until(f"role_{person}", lambda: people(member, "db", "show", database),
-          lambda shown: (shown.get("database") or {}).get("role") == role)
-    report(f"`{person}` accepted the Org canvas as `{role}`.")
-
-
-def attach_vectorplace(publisher, database, org_name):
-    """Save VectorPlace on the Org database through People."""
-    try:
-        bound = people(publisher, "db", "attach-app", database, APP, "--org", org_name)
-    except OperationError as error:
-        # Older People still accepts attach without --org when the db was created with --org.
-        detail = (error.command_output or ("", ""))[0]
-        if "unrecognized arguments" in detail or "unrecognized" in detail:
-            bound = people(publisher, "db", "attach-app", database, APP)
-        else:
-            raise
-    report(f"Attached VectorPlace to Org `{org_name}`: {json.dumps(bound)[:240]}")
-    return bound
-
-
-def list_elements(node, database):
-    payload = vectorplace(node, "list", "--db", database, "--json")
+def list_elements(session, node, database):
+    payload = session.vectorplace_json(node, "list", "--db", database, "--json")
     if isinstance(payload, list):
         return payload
     if isinstance(payload, dict) and isinstance(payload.get("elements"), list):
@@ -345,206 +157,133 @@ def list_elements(node, database):
     fail("list_shape", f"unexpected list payload: {type(payload).__name__}")
 
 
-def wait_title(node, database, title, stage):
+def wait_title(session, node, database, title, stage):
     started = time.monotonic()
-
-    def read():
-        return list_elements(node, database)
-
-    def done(elements):
-        return any((el.get("element_title") or "") == title for el in elements)
-
-    until(stage, read, done)
+    until(stage, lambda: list_elements(session, node, database),
+          lambda elements: any((el.get("element_title") or "") == title for el in elements))
     elapsed = time.monotonic() - started
-    report(f"{stage}: saw `{title}` on `{node.home.name}` in {elapsed:.1f}s.")
+    report(f"{stage}: saw `{title}` on `{node}` in {elapsed:.1f}s.")
     return elapsed
 
 
-def wait_range(node, database, range_key, stage):
+def wait_range(session, node, database, range_key, stage):
+    """Poll a fresh `vectorplace list` until the element with this range key is on the node."""
     started = time.monotonic()
-    payload = vectorplace(
-        node, "wait-sync", "--db", database, "--range", range_key,
-        "--timeout-ms", str(SYNC_SECONDS * 1000),
-        allow_failure=True,
-        timeout=SYNC_SECONDS + 30,
-    )
-    if not isinstance(payload, dict) or payload.get("synced") is not True:
-        fail(stage, f"wait-sync missed range={range_key}: {payload}")
-    elapsed = float(payload.get("elapsed_ms", (time.monotonic() - started) * 1000)) / 1000.0
-    report(f"{stage}: range `{range_key[:24]}…` on `{node.home.name}` in {elapsed:.1f}s.")
+    until(stage, lambda: list_elements(session, node, database),
+          lambda elements: any(el.get("range_key") == range_key for el in elements))
+    elapsed = time.monotonic() - started
+    report(f"{stage}: range `{range_key[:24]}…` on `{node}` in {elapsed:.1f}s.")
     return elapsed
 
 
-def publisher_edits(publisher, database):
-    sticky = vectorplace(
-        publisher, "sticky",
+def publisher_edits(session, database, scratch):
+    sticky = session.vectorplace_json(
+        "owner", "sticky",
         "--title", "CI sticky",
         "--text", "publisher sticky for Org sharing",
         "--x", "40", "--y", "40",
         "--db", database, "--json",
     )
-    require(isinstance(sticky, dict) and sticky.get("status") == "applied", "publisher_sticky_applied",
-            detail=str(sticky)[:300])
+    if not isinstance(sticky, dict) or sticky.get("status") != "applied":
+        fail("publisher_sticky_applied", str(sticky)[:300])
     range_key = sticky["element"]["range_key"]
-    mermaid_path = publisher.home.parent / "ci-architecture.mmd"
+    mermaid_path = scratch / "ci-architecture.mmd"
     mermaid_path.write_text("flowchart LR\n  A[Auth] --> B[API]\n  B --> C[(LastDB)]\n", encoding="utf-8")
-    imported = vectorplace(
-        publisher, "import-mermaid", str(mermaid_path),
+    imported = session.vectorplace_json(
+        "owner", "import-mermaid", str(mermaid_path),
         "--frame", "CI Architecture", "--x", "200", "--y", "40",
         "--db", database, "--json",
     )
-    require(isinstance(imported, dict), "publisher_mermaid_shape", detail=str(imported)[:300])
-    status = imported.get("status")
-    require(status in ("applied", "partial"), "publisher_mermaid_status", detail=str(imported)[:300])
+    if not isinstance(imported, dict) or imported.get("status") not in ("applied", "partial"):
+        fail("publisher_mermaid_status", str(imported)[:300])
     report("Publisher applied a sticky note and a Mermaid import on the Org canvas.")
     return range_key
 
 
-def writer_edit(writer, database):
-    sticky = vectorplace(
-        writer, "sticky",
+def writer_edit(session, database):
+    sticky = session.vectorplace_json(
+        "writer", "sticky",
         "--title", "Writer sticky",
         "--text", "writer sticky reaches publisher",
         "--x", "80", "--y", "320",
         "--db", database, "--json",
     )
-    require(isinstance(sticky, dict) and sticky.get("status") == "applied", "writer_sticky_applied",
-            detail=str(sticky)[:300])
+    if not isinstance(sticky, dict) or sticky.get("status") != "applied":
+        fail("writer_sticky_applied", str(sticky)[:300])
     report("Writer applied a sticky note on the Org canvas.")
     return sticky["element"]["range_key"]
 
 
-def reader_refused(reader, database):
-    link = apps_dir(reader) / "bin" / APP
-    command = [str(link), "sticky", "--title", "Reader sticky", "--text", "should be refused",
-               "--db", database, "--json"]
-    result = subprocess.run(command, capture_output=True, env=launcher_env(reader), timeout=120)
-    stdout = result.stdout.decode(errors="replace")
-    stderr = result.stderr.decode(errors="replace")
+def reader_refused(session, database):
+    result = session.vectorplace("reader", "sticky", "--title", "Reader sticky", "--text", "should be refused",
+                                 "--db", database, "--json", timeout=120)
     if result.returncode == 0:
-        fail("reader_not_refused", f"stdout={stdout[:400]}")
-    blob = stdout if stdout.strip().startswith("{") else stderr
+        fail("reader_not_refused", f"stdout={result.stdout[:400]}")
+    blob = result.stdout if result.stdout.strip().startswith("{") else result.stderr
     lowered = blob.lower()
-    if not any(token in lowered for token in (
-            "permission_denied", "read only", "read-only", "refused", "403")):
+    if not any(token in lowered for token in ("permission_denied", "read only", "read-only", "refused", "403")):
         fail("reader_refusal_shape", f"exit={result.returncode} out={blob[:500]}")
     # Confirm nothing landed locally.
-    elements = list_elements(reader, database)
-    if any((el.get("element_title") or "") == "Reader sticky" for el in elements):
+    if any((el.get("element_title") or "") == "Reader sticky" for el in list_elements(session, "reader", database)):
         fail("reader_record_kept", "reader sticky was persisted after refusal")
     report("Reader write was refused and left no Reader sticky on the canvas.")
 
 
-def require_reference_relay():
-    relay = os.environ.get("LASTDB_RELAY_URL", "")
-    require(
-        relay == os.environ.get("RELAY_URL")
-        and bool(re.fullmatch(r"http://127\.0\.0\.1:[1-9][0-9]{0,4}", relay)),
-        "reference_relay_url_invalid",
-        detail=f"LASTDB_RELAY_URL and RELAY_URL must match http://127.0.0.1:<port>, got {relay!r}",
-    )
-    # Belt-and-suspenders: verify the compiled profile exists and relay never matches prod.
-    source = os.environ.get("LASTDB_SOURCE")
-    if source:
-        profile = Path(source) / "lastdb_node/environments.json"
-        require(profile.is_file(), "compiled_profile_missing")
-        environments = json.loads(profile.read_text(encoding="utf-8")).get("environments") or {}
-        prod_profile = environments.get("prod") or {}
-        prod = prod_profile.get("cloud_api") or ""
-        require(not prod or prod.rstrip("/") != relay.rstrip("/"), "relay_matches_prod")
-
-
-def use_contract_owner_socket():
-    """Poll the owner socket the strict contract actually binds.
-
-    A strict-contract `lastdbd` listens on `<home>/owner.sock`
-    (`OWNER_SOCKET_FILE_NAME`) and does not create `folddb.sock`. People's
-    harness polls only `folddb.sock` and `data/folddb.sock`, so
-    `OwnedNode.start` raises `daemon_start_deadline` after 120s while the
-    process is still running. The relay log dumped on that exit is
-    `log/streams` 403; that is the relay refusing a stream list, and the
-    stable lane logs the same refusal while its daemon does start. The old
-    names stay, so a pre-contract node still boots.
-    """
-    import node as people_node
-
-    previous = people_node.socket_candidates
-
-    def socket_candidates(home):
-        found = previous(home)
-        owner = home / "owner.sock"
-        if owner in found:
-            return found
-        return (owner, *found)
-
-    people_node.socket_candidates = socket_candidates
+def diagnose(session):
+    """On failure, print what each node's VectorPlace and the session report."""
+    status = session.dev("status", "--json", check=False, timeout=60)
+    report(f"lastdb dev status: {status.stdout.strip()[:3000]}")
+    database = (decode_last_json(status.stdout) or {}).get("database")
+    for node in ROLES:
+        arguments = ["status", "--json"] + (["--db", database] if database else [])
+        result = session.vectorplace(node, *arguments, timeout=60)
+        report(f"{node} vectorplace status exit={result.returncode}: {result.stdout.strip()[:1500]} "
+               f"stderr={result.stderr.strip()[-800:]}")
 
 
 def require_ci():
-    require(os.environ.get("GITHUB_ACTIONS") == "true", "share_actions_only")
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        fail("share_actions_only")
     event = os.environ.get("GITHUB_EVENT_NAME", "")
-    require(event in ("pull_request", "push", "schedule", "workflow_dispatch"),
-            "share_event_refused", detail=f"event={event}")
-    for name in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "PEOPLE_SOURCE", "LASTDB_SOURCE"):
-        require(os.environ.get(name), f"{name.lower()}_missing")
+    if event not in ("pull_request", "push", "schedule", "workflow_dispatch"):
+        fail("share_event_refused", f"event={event}")
 
 
-def share(programs, root, publisher, writer, reader):
+def share(session, people_source, version, scratch):
     timings = {}
-    people_src = people_root()
-    people_ver = install_people(publisher, people_src)
-    install_people(writer, people_src)
-    install_people(reader, people_src)
-    install_vectorplace(publisher)
-    install_vectorplace(writer)
-    install_vectorplace(reader)
+    status = session.dev_json("up", "--preset", "org", "--people-source", str(people_source))
+    relay, database = require_local_session(status)
+    report(f"Org session up on `lastdb dev-relay` {relay}; Org database `{database}`.")
 
-    no_cloud_account(publisher)
-    no_cloud_account(writer)
-    no_cloud_account(reader)
+    for node in ROLES:
+        session.dev("install", node, str(ROOT))
+    report("Installed VectorPlace from this checkout on owner, writer and reader.")
 
-    org_name = f"vp-org-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
-    database = create_org(publisher, org_name)
-    attach_vectorplace(publisher, database, org_name)
-    await_empty_grants(publisher, database)
-    ensure_relay(publisher, database)
-
-    publisher_key = node_key(programs, publisher, root, "publisher")
-    writer_key = node_key(programs, writer, root, "writer")
-    reader_key = node_key(programs, reader, root, "reader")
-    require(len({publisher_key, writer_key, reader_key}) == 3, "member_keys_distinct")
-
-    people(publisher, "person", "add", "Writer", "--node-key", writer_key,
-           "--contact", str(root / "writer.contact"))
-    people(publisher, "person", "add", "Reader", "--node-key", reader_key,
-           "--contact", str(root / "reader.contact"))
-    grant_role(publisher, database, "Writer", "write")
-    grant_role(publisher, database, "Reader", "read")
-    handoff(publisher, writer, database, "Writer", publisher_key, org_name, "write", writer_key)
-    handoff(publisher, reader, database, "Reader", publisher_key, org_name, "read", reader_key)
-
-    sticky_range = publisher_edits(publisher, database)
+    sticky_range = publisher_edits(session, database, scratch)
+    for node in ROLES:
+        require_role(session, node, database)
     timings["publisher_sticky_to_writer_s"] = wait_range(
-        writer, database, sticky_range, "publisher_sticky_to_writer")
+        session, "writer", database, sticky_range, "publisher_sticky_to_writer")
     timings["publisher_sticky_to_reader_s"] = wait_range(
-        reader, database, sticky_range, "publisher_sticky_to_reader")
+        session, "reader", database, sticky_range, "publisher_sticky_to_reader")
     timings["publisher_mermaid_to_writer_s"] = wait_title(
-        writer, database, "CI Architecture", "publisher_mermaid_to_writer")
+        session, "writer", database, "CI Architecture", "publisher_mermaid_to_writer")
     timings["publisher_mermaid_to_reader_s"] = wait_title(
-        reader, database, "CI Architecture", "publisher_mermaid_to_reader")
+        session, "reader", database, "CI Architecture", "publisher_mermaid_to_reader")
 
-    writer_range = writer_edit(writer, database)
+    writer_range = writer_edit(session, database)
     timings["writer_sticky_to_publisher_s"] = wait_range(
-        publisher, database, writer_range, "writer_sticky_to_publisher")
+        session, "owner", database, writer_range, "writer_sticky_to_publisher")
 
-    reader_refused(reader, database)
+    reader_refused(session, database)
 
+    people_version = json.loads((people_source / "lastdb-app.json").read_text(encoding="utf-8"))["version"]
     lines = [
         "### VectorPlace Org sharing assertions",
         "",
-        "- Relay: loopback `reference_relay` (zero AWS traffic)",
-        f"- People: `{people_ver}`",
-        f"- LastDB: `{programs.version}`",
+        f"- Relay: loopback `lastdb dev-relay` `{relay}` (zero AWS traffic, no cloud account on any node)",
+        f"- People: `{people_version}`",
+        f"- LastDB: `{version}`",
         f"- Org database: `{database}`",
         f"- Publisher sticky → writer: **pass** ({timings['publisher_sticky_to_writer_s']:.1f}s)",
         f"- Publisher sticky → reader: **pass** ({timings['publisher_sticky_to_reader_s']:.1f}s)",
@@ -561,55 +300,35 @@ def share(programs, root, publisher, writer, reader):
     ]
     summary("\n".join(lines))
     print(json.dumps({"ok": True, "database": database, "timings": timings,
-                      "people": people_ver, "lastdb": programs.version}), flush=True)
+                      "people": people_version, "lastdb": version}), flush=True)
 
 
 def main():
-    require_ci()
-    require_reference_relay()
-    use_contract_owner_socket()
-    os.environ.setdefault("PEOPLE_DIRECT_DAEMON_LOG", "daemon.log")
-    os.umask(0o077)
-
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--bin-dir", type=Path, required=True)
+    parser.add_argument("--cli", type=Path, required=True, help="the released `lastdb` program")
+    parser.add_argument("--people-source", type=Path, required=True, help="the People release checkout")
     parser.add_argument("--version", required=True)
-    parser.add_argument("--reference-relay", action="store_true",
-                        help="Run against loopback reference_relay (the sole supported mode)")
     args = parser.parse_args()
-
-    programs = Programs(args.bin_dir.resolve(strict=True), args.version, dict(os.environ))
-    temp_root = os.environ.get("RUNNER_TEMP") or "/tmp"
-    if len(temp_root.encode()) > 45:
-        temp_root = "/tmp"
-    with tempfile.TemporaryDirectory(prefix="vp-org-", dir=temp_root) as temporary:
-        root = Path(temporary).resolve()
-        (root / "apps").mkdir(mode=0o700)
-        os.environ["LASTDB_APPS_ROOT"] = str(root / "apps")
-
-        def fresh(name):
-            home = root / name
-            initialized = programs.command(
-                None,
-                ["admin", "backup", "init", "--into", str(home),
-                 "--recovery-phrase-out", str(home / "recovery-phrase.txt"), "--json"],
-                timeout=20,
-            )
-            return OwnedNode(home, programs, account=initialized["account_id"],
-                             local_relay_publisher=(name == "publisher"))
-
-        publisher, writer = fresh("publisher"), fresh("writer")
-        reader = local_node(programs, root, "reader")
-        with running(publisher, remove_saved=True):
-            connect(programs, publisher)
-            with running(writer), running(reader):
-                share(programs, root, publisher, writer, reader)
-    report("All generated daemons and managed app servers stopped cleanly and temporary homes were removed.")
+    require_ci()
+    os.umask(0o077)
+    people_source = args.people_source.resolve(strict=True)
+    if not (people_source / "client/dev-org.json").is_file():
+        fail("people_preset_missing", str(people_source))
+    session = Session(args.cli.resolve(strict=True))
+    scratch = Path(os.environ.get("RUNNER_TEMP") or "/tmp").resolve()
+    try:
+        share(session, people_source, args.version, scratch)
+    except Failure:
+        diagnose(session)
+        raise
+    finally:
+        session.dev("down", "--delete", check=False, timeout=120)
+    report("The session's nodes and relay stopped and its directory was removed.")
 
 
 if __name__ == "__main__":
     try:
         main()
-    except OperationError as error:
-        print(json.dumps(failure(error)), flush=True)
-        raise SystemExit(1) from None
+    except Failure as error:
+        print(json.dumps({"ok": False, "error": str(error)}), flush=True)
+        sys.exit(1)

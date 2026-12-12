@@ -88,8 +88,8 @@ function buildSeedPlan() {
     {
       block: 'card',
       element_id: 'ls-daemon',
-      node_id: 'lastdbd',
-      title: 'Local lastdbd',
+      node_id: 'lastdb-daemon',
+      title: 'Local LastDB daemon',
       subtitle: 'Local UDS daemon',
       status: 'healthy',
       metric: 'checking…',
@@ -249,7 +249,7 @@ async function collectLocalSignals(): Promise<Record<string, CardUpdate>> {
   const out: Record<string, CardUpdate> = {};
   const stRes = await runCmd(['lastdb', 'status']);
   if (!stRes.ok) {
-    out['ls-daemon'] = { status: 'degraded', metric: 'lastdbd unreachable' };
+    out['ls-daemon'] = { status: 'degraded', metric: 'LastDB daemon unreachable' };
     out['ls-spools'] = { status: 'degraded', metric: 'socket offline' };
     out['ls-cloud'] = { status: 'warn', metric: 'node offline' };
   } else {
