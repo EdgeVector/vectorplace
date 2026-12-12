@@ -98,7 +98,7 @@ def write_receipt(current, source, manifest):
     listing = {
         "app_id": manifest["app_id"], "channel": "next", "app_version": manifest["version"],
         "source": manifest.get("source") or f"https://github.com/EdgeVector/{manifest['app_id']}.git",
-        "sha": sha, "api_version": 1, "lastdb_build": "ci",
+        "sha": sha, "api_version": manifest["app_api_version"], "lastdb_build": "ci",
         "publisher_account": "0" * 32, "publisher_key": "ci", "publisher_sig": "ci",
         "status": "listed", "published_at": "2026-12-05T00:00:00Z",
         "access": {"read": "*", "write": "*", "extensions": extensions},
@@ -134,6 +134,7 @@ def register_app(node, app_id, source, manifest):
     access = manifest["access"]
     body = {
         "app": app_id,
+        "app_api_version": manifest["app_api_version"],
         "access": {
             "read": access["read"],
             "write": access["write"],
@@ -453,6 +454,32 @@ def require_reference_relay():
         require(not prod or prod.rstrip("/") != relay.rstrip("/"), "relay_matches_prod")
 
 
+def use_contract_owner_socket():
+    """Poll the owner socket the strict contract actually binds.
+
+    A strict-contract `lastdbd` listens on `<home>/owner.sock`
+    (`OWNER_SOCKET_FILE_NAME`) and does not create `folddb.sock`. People's
+    harness polls only `folddb.sock` and `data/folddb.sock`, so
+    `OwnedNode.start` raises `daemon_start_deadline` after 120s while the
+    process is still running. The relay log dumped on that exit is
+    `log/streams` 403; that is the relay refusing a stream list, and the
+    stable lane logs the same refusal while its daemon does start. The old
+    names stay, so a pre-contract node still boots.
+    """
+    import node as people_node
+
+    previous = people_node.socket_candidates
+
+    def socket_candidates(home):
+        found = previous(home)
+        owner = home / "owner.sock"
+        if owner in found:
+            return found
+        return (owner, *found)
+
+    people_node.socket_candidates = socket_candidates
+
+
 def require_ci():
     require(os.environ.get("GITHUB_ACTIONS") == "true", "share_actions_only")
     event = os.environ.get("GITHUB_EVENT_NAME", "")
@@ -540,6 +567,7 @@ def share(programs, root, publisher, writer, reader):
 def main():
     require_ci()
     require_reference_relay()
+    use_contract_owner_socket()
     os.environ.setdefault("PEOPLE_DIRECT_DAEMON_LOG", "daemon.log")
     os.umask(0o077)
 

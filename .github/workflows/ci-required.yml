@@ -12,10 +12,11 @@ name: ci-required
 #
 # Which LastDB (Tom, 2026-12-07): LastDB keeps the app contract and proves it on
 # every build. This app proves itself on a released LastDB, here. `org-share`
-# runs twice. The newest stable release (the one Homebrew installs) is the gate:
-# `ci-required` needs it. The newest nightly runs the same steps as a warning: a
-# failure there does not fail the run and does not block a merge. This app does
-# not build LastDB; only reference_relay, a harness the release bundle does not
+# runs twice, on the newest stable release and the newest nightly. Both lanes
+# stay. Stable lane advisory until a stable LastDB with app API 2 ships;
+# re-require it after that release. The nightly is a warning too: a failure
+# there does not fail the run and does not block a merge. This app does not
+# build LastDB; only reference_relay, a harness the release bundle does not
 # ship, is compiled from the LastDB source at the commit the release names.
 # The final job `ci-required` is the protected status name. Keep it verbatim.
 
@@ -75,8 +76,10 @@ jobs:
       fail-fast: false
       matrix:
         lastdb: [stable, nightly]
-    # The stable LastDB is the gate. The nightly is a warning.
-    continue-on-error: ${{ matrix.lastdb == 'nightly' }}
+    # Stable lane advisory until a stable LastDB with app API 2 ships; re-require it after that release.
+    # The nightly stays a warning as well. Either lane failing leaves this job's
+    # result success, so `ci-required` (which needs `org-share`) is not blocked.
+    continue-on-error: true
     # LastDB releases only the Apple silicon build.
     runs-on: macos-15
     timeout-minutes: 45

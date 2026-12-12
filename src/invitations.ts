@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { APP_API_ERROR_CODES, AppApiError, TransportError } from '@lastdb/app-sdk';
+import { AppApiError, TransportError } from '@lastdb/app-sdk';
 import { PeopleError, peopleClient } from '@lastdb/people-client';
 import { writePrivateJson } from './local-state.ts';
 import type { VectorPlaceStore } from './store.ts';
@@ -123,7 +123,7 @@ export class VectorPlaceInvitations {
       if (!intent.databaseId) {
         action = 'prepare_canvas';
         const canvas = await this.store.createInvitationCanvas(intent.name ?? '', intent.requestId);
-        intent.databaseId = String(canvas.id ?? canvas.databaseId);
+        intent.databaseId = canvas.id;
         action = 'save_handle';
         this.save(intent);
       }
@@ -135,11 +135,10 @@ export class VectorPlaceInvitations {
     })().catch((error) => {
       this.failures.set(intent.requestId, error instanceof PeopleError ? error.message :
         'Invitation preparation needs attention in People. Retry to resume this request.');
-      const codes: readonly string[] = APP_API_ERROR_CODES;
       this.diagnostics.set(intent.requestId, {
         phase: 'preparing', action,
         httpStatus: error instanceof AppApiError ? error.status : 0,
-        reason: error instanceof AppApiError ? (codes.includes(error.code) ? error.code : 'native_refusal') :
+        reason: error instanceof AppApiError ? error.code :
           error instanceof TransportError ? 'native_transport' : error instanceof PeopleError ? 'people_command' :
           error instanceof TypeError ? 'type_error' : 'local_state_error',
       });

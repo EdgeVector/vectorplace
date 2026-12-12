@@ -104,7 +104,7 @@ function handleCliError(err: unknown, asJson: boolean): never {
             error: {
               status: err.status,
               code: err.code,
-              reason: err.reason,
+              reason: err.error.reason,
               message: err.message,
               ...(latest !== undefined ? { latest } : {}),
             },
@@ -114,7 +114,7 @@ function handleCliError(err: unknown, asJson: boolean): never {
         ),
       );
     } else {
-      console.error(`REFUSED (${err.code}${err.reason ? `/${err.reason}` : ''}): ${err.message}`);
+      console.error(`REFUSED (${err.code}${err.error.reason ? `/${err.error.reason}` : ''}): ${err.message}`);
     }
     process.exit(1);
   }
@@ -223,8 +223,11 @@ if (command === 'roundtrip') {
   });
 
   if (created.status === 'applied') {
-    const db = await connect({ appId: APP_ID, socketPath });
-    const [result] = await db.read([
+    const db = connect({ appId: APP_ID, socketPath });
+    const {
+      results: [result],
+    } = await db.read({
+      reads: [
       {
         schema: ELEMENT_SCHEMA,
         key: { hash: created.element.tile_key, range: created.element.range_key },
@@ -234,7 +237,8 @@ if (command === 'roundtrip') {
             ? { database: process.env.LASTDB_DEV_DATABASE_ID }
             : {}),
       },
-    ]);
+      ],
+    });
     if (!result || 'error' in result || !('records' in result) || !result.records[0]) {
       throw new Error('Failed to read back created vector element.');
     }
@@ -297,7 +301,6 @@ if (command === 'serve') {
     console.log(`State:       ${info.connection_state}`);
     console.log(`Elements:    ${info.element_count} across ${info.tile_count} tiles`);
     console.log(`Changes head:${info.changes_head}`);
-    console.log(`Refresh API: ${info.refresh_supported}`);
     if (info.last_error) console.log(`Last error:  ${info.last_error}`);
   }
 } else if (command === 'list') {
@@ -712,7 +715,7 @@ if (command === 'serve') {
   } catch (err) {
     if (err instanceof AppApiError) {
       if (flags.json) {
-        console.log(JSON.stringify({ error: { status: err.status, code: err.code, reason: err.reason, message: err.message } }, null, 2));
+        console.log(JSON.stringify({ error: { status: err.status, code: err.code, reason: err.error.reason, message: err.message } }, null, 2));
       } else {
         console.error(`REFUSED (${err.code}): ${err.message}`);
       }

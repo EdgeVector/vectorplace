@@ -2,15 +2,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  APP_API_READS_PER_REQUEST,
   AppApiError,
   connect,
-  isBusy,
-  isSchemaAbsent,
-  ownerClient,
   TransportError,
-  udsTransport,
   type ChangesReply,
+  type ChangesRequest,
+  type DatabasesSchema,
   type DatabasesGrantMember,
   type DatabasesGrantReply,
   type DatabasesGrantsReply,
@@ -18,7 +15,7 @@ import {
   type DatabasesMay,
   type LastDbClient,
   type ReadItem,
-  type Transport,
+  type ReadResult,
   type WriteCreate,
   type WriteDelete,
   type WriteItem,
@@ -200,7 +197,6 @@ export interface NodeInfo {
   element_count: number;
   tile_count: number;
   pending_count: number;
-  refresh_supported: boolean;
   muted_authors: string[];
 }
 
@@ -260,9 +256,20 @@ function isCanvasSchema(schema: { name?: unknown; schema_name?: unknown; owner_a
   return name === ELEMENT_SCHEMA;
 }
 
+/** A refusal, or one failed read item, with the code `schema_absent`. */
+function isSchemaAbsent(value: unknown): boolean {
+  if (value instanceof AppApiError) return value.code === 'schema_absent';
+  if (typeof value !== 'object' || value === null || !('error' in value)) return false;
+  return (value as ReadResult & { error: { code: string } }).error.code === 'schema_absent';
+}
+
+/** A refusal the node lifts later (busy, upgrading, ...); the client already retried it. */
+function isRetryable(err: unknown): err is AppApiError {
+  return err instanceof AppApiError && err.retryable;
+}
+
 export class VectorPlaceStore {
-  private db!: LastDbClient<string | undefined>;
-  private rawTransport!: Transport;
+  private db!: LastDbClient;
   private socketPath: string;
   private databaseSelector?: string;
   private databaseId = '';
@@ -281,7 +288,6 @@ export class VectorPlaceStore {
   private changesCursor = 0;
   private lastSyncAtMs = 0;
   private lastSyncDurationMs = 0;
-  private refreshSupported = true;
 
   private elements = new Map<string, CanvasElement>();
   private tileToKeys = new Map<string, Set<string>>();
@@ -299,7 +305,6 @@ export class VectorPlaceStore {
     this.socketPath =
       options.socketPath ??
       process.env.LASTDB_SOCKET_PATH ??
-      process.env.FOLDDB_SOCKET_PATH ??
       '';
     this.databaseSelector =
       options.database ??
@@ -317,43 +322,10 @@ export class VectorPlaceStore {
   async init(): Promise<void> {
     this.loadMutedAuthors();
 
-    if (this.socketPath) {
-      try {
-        this.db = await connect({
-          appId: APP_ID,
-          socketPath: this.socketPath,
-          databaseId: this.databaseSelector,
-        });
-      } catch {
-        this.db = ownerClient({
-          appId: APP_ID,
-          socketPath: this.socketPath,
-          databaseId: this.databaseSelector,
-        });
-      }
-      this.rawTransport = udsTransport(
-        this.socketPath,
-        {
-          'X-LastDB-Client': APP_ID,
-          ...(process.env.LASTDB_APP ? { 'X-LastDB-App': process.env.LASTDB_APP } : {}),
-        },
-        { timeoutMs: 15_000 },
-      );
-    } else {
-      this.db = await connect({
-        appId: APP_ID,
-        databaseId: this.databaseSelector,
-      });
-      this.socketPath = this.db.target.replace(/^unix:/, '');
-      this.rawTransport = udsTransport(
-        this.socketPath,
-        {
-          'X-LastDB-Client': APP_ID,
-          ...(process.env.LASTDB_APP ? { 'X-LastDB-App': process.env.LASTDB_APP } : {}),
-        },
-        { timeoutMs: 15_000 },
-      );
-    }
+    // The socket: the explicit path, else LASTDB_SOCKET_PATH, else the owner socket in LASTDB_HOME
+    // (the SDK resolves the last two).
+    this.db = connect({ appId: APP_ID, ...(this.socketPath ? { socketPath: this.socketPath } : {}) });
+    this.socketPath = this.db.socketPath;
 
     await this.refreshDatabaseMeta();
     await this.ensureSchemaIfOwner();
@@ -422,7 +394,6 @@ export class VectorPlaceStore {
       element_count: this.elements.size,
       tile_count: this.tileToKeys.size,
       pending_count: this.pendingProposals.size,
-      refresh_supported: this.refreshSupported,
       muted_authors: [...this.mutedAuthors],
     };
   }
@@ -491,7 +462,7 @@ export class VectorPlaceStore {
     const previousRole = this.role;
     const previousMay = JSON.stringify(this.may);
     try {
-      const reply = await this.db.databases({ action: 'list' });
+      const reply = await this.db.databasesListAction({ action: 'list' });
       this.userHash = reply.user_hash ?? '';
       const dbs = reply.databases ?? [];
 
@@ -499,7 +470,7 @@ export class VectorPlaceStore {
       if (this.databaseSelector) {
         matched = dbs.find(
           (item) =>
-            String(item.id ?? item.databaseId ?? '') === this.databaseSelector ||
+            String(item.id ?? '') === this.databaseSelector ||
             String(item.name ?? '') === this.databaseSelector,
         );
       }
@@ -508,7 +479,7 @@ export class VectorPlaceStore {
       }
 
       if (matched) {
-        this.databaseId = String(matched.id ?? matched.databaseId ?? this.databaseSelector ?? 'personal');
+        this.databaseId = String(matched.id ?? this.databaseSelector ?? 'personal');
         this.databaseName = this.canvasLabel(this.databaseId,
           String(matched.name ?? (matched.default ? 'Personal' : this.databaseId.slice(0, 12))));
         this.may = matched.may ?? defaultMay();
@@ -524,7 +495,7 @@ export class VectorPlaceStore {
   async ensureSchemaIfOwner(): Promise<boolean> {
     if (!this.databaseSelector && this.connectionState !== 'waiting_schema') return true;
     try {
-      const list = await this.db.databases({
+      const list = await this.db.databasesSchemasAction({
         action: 'schemas',
         ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
       });
@@ -548,24 +519,20 @@ export class VectorPlaceStore {
 
   private async declareCanvasSchema(database?: string): Promise<void> {
     const schemaDef = manifest.schemas[0];
-    const fieldEntries = Object.entries(schemaDef.fields);
-    const declarePayload = {
+    const declarePayload: DatabasesSchema = {
       name: schemaDef.name,
       descriptive_name: schemaDef.name,
       purpose_statement: schemaDef.purpose_statement,
-      schema_type: schemaDef.schema_type,
-      record_keys: schemaDef.record_keys,
-      fields: fieldEntries.map(([name]) => name),
-      field_types: Object.fromEntries(fieldEntries.map(([name, def]) => [name, def.type])),
-      field_descriptions: Object.fromEntries(fieldEntries.map(([name, def]) => [name, def.description])),
+      schema_type: schemaDef.schema_type as DatabasesSchema['schema_type'],
+      record_keys: schemaDef.record_keys as DatabasesSchema['record_keys'],
+      fields: schemaDef.fields,
+      field_types: schemaDef.field_types as DatabasesSchema['field_types'],
+      field_descriptions: schemaDef.field_descriptions,
       field_classifications: {},
-      field_data_classifications: Object.fromEntries(
-        fieldEntries.map(([name]) => [name, { sensitivity_level: 0, data_domain: 'general' }]),
-      ),
-      field_versions: Object.fromEntries(fieldEntries.map(([name]) => [name, 1])),
+      field_versions: Object.fromEntries(schemaDef.fields.map((name) => [name, 1])),
     };
 
-    await this.db.databases({
+    await this.db.databasesDeclareSchemaAction({
       action: 'declare_schema',
       app_id: APP_ID,
       ...(database ? { database } : {}),
@@ -578,36 +545,14 @@ export class VectorPlaceStore {
     limit: number;
     refresh?: boolean;
   }): Promise<ChangesReply> {
-    const body: Record<string, unknown> = {
+    const request: ChangesRequest = {
       after: options.after,
       limit: options.limit,
       schemas: [ELEMENT_SCHEMA],
+      ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
+      ...(options.refresh ? { refresh: true } : {}),
     };
-    if (this.databaseSelector) {
-      body.database = this.databaseSelector;
-    }
-    if (options.refresh && this.refreshSupported) {
-      body.refresh = true;
-      const res = await this.rawTransport.send('POST', '/v1/x/changes', { body });
-      if (res.status === 200 && res.body && typeof res.body === 'object') {
-        return res.body as ChangesReply;
-      }
-      if (res.status === 400) {
-        this.refreshSupported = false;
-      } else {
-        const parsed = res.body as { error?: { code?: string; message?: string } } | null;
-        const msg = parsed?.error?.message ?? `changes HTTP ${res.status}`;
-        const code = parsed?.error?.code ?? 'internal';
-        throw new AppApiError(res.status, code as never, msg);
-      }
-    }
-
-    return await this.db.changes({
-      database: this.databaseSelector,
-      after: options.after,
-      limit: options.limit,
-      schemas: [ELEMENT_SCHEMA],
-    });
+    return await this.db.changes(request);
   }
 
   private indexPut(el: CanvasElement): void {
@@ -649,7 +594,9 @@ export class VectorPlaceStore {
           ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
           ...(cursor ? { cursor } : {}),
         };
-        const [page] = await this.db.read([readItem]);
+        const {
+          results: [page],
+        } = await this.db.read({ reads: [readItem] });
         if (!page) break;
         if ('error' in page) {
           if (isSchemaAbsent(page)) {
@@ -694,7 +641,7 @@ export class VectorPlaceStore {
         this.lastError = 'Waiting for canvas owner to initialize schema on this database.';
         return [];
       }
-      if (isBusy(err) || err instanceof TransportError) {
+      if (isRetryable(err) || err instanceof TransportError) {
         this.connectionState = 'reconnecting';
         this.lastError = err.message;
         return [];
@@ -711,20 +658,17 @@ export class VectorPlaceStore {
     if (keys.length === 0) return [];
     const results: CanvasElement[] = [];
 
-    for (let i = 0; i < keys.length; i += APP_API_READS_PER_REQUEST) {
-      const slice = keys.slice(i, i + APP_API_READS_PER_REQUEST);
-      const batch: ReadItem[] = slice.map((k) => ({
-        schema: ELEMENT_SCHEMA,
-        key: { hash: k.hash, range: k.range },
-        ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
-      }));
-      const reply = await this.db.read(batch);
-      for (const item of reply) {
-        if (item && 'records' in item) {
-          for (const rec of item.records) {
-            const parsed = parseElementRecord(rec);
-            if (parsed) results.push(parsed);
-          }
+    const reads: ReadItem[] = keys.map((k) => ({
+      schema: ELEMENT_SCHEMA,
+      key: { hash: k.hash, range: k.range },
+      ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
+    }));
+    const { results: reply } = await this.db.read({ reads });
+    for (const item of reply) {
+      if (item && 'records' in item) {
+        for (const rec of item.records) {
+          const parsed = parseElementRecord(rec);
+          if (parsed) results.push(parsed);
         }
       }
     }
@@ -732,7 +676,7 @@ export class VectorPlaceStore {
   }
 
   async readTilesDirect(tileKeys: string[]): Promise<CanvasElement[]> {
-    const unique = [...new Set(tileKeys)].slice(0, APP_API_READS_PER_REQUEST);
+    const unique = [...new Set(tileKeys)];
     if (unique.length === 0) return [];
     const out: CanvasElement[] = [];
 
@@ -742,7 +686,7 @@ export class VectorPlaceStore {
       limit: 1000,
       ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
     }));
-    const reply = await this.db.read(batch);
+    const { results: reply } = await this.db.read({ reads: batch });
     for (const page of reply) {
       if (page && 'records' in page) {
         for (const rec of page.records) {
@@ -812,15 +756,17 @@ export class VectorPlaceStore {
 
     const idempotencyKey = randomUUID();
     const writeRes = await this.db.write(
-      [
-        {
-          schema: ELEMENT_SCHEMA,
-          op: 'create',
-          key: { hash: tile_key, range: range_key },
-          record,
-          ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
-        },
-      ],
+      {
+        mutations: [
+          {
+            schema: ELEMENT_SCHEMA,
+            op: 'create',
+            key: { hash: tile_key, range: range_key },
+            record,
+            ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
+          },
+        ],
+      },
       { idempotencyKey },
     );
 
@@ -829,13 +775,17 @@ export class VectorPlaceStore {
     if (writeRes.status === 'applied') {
       let element: CanvasElement | null = null;
       try {
-        const [readBack] = await this.db.read([
-          {
-            schema: ELEMENT_SCHEMA,
-            key: { hash: tile_key, range: range_key },
-            ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
-          },
-        ]);
+        const {
+          results: [readBack],
+        } = await this.db.read({
+          reads: [
+            {
+              schema: ELEMENT_SCHEMA,
+              key: { hash: tile_key, range: range_key },
+              ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
+            },
+          ],
+        });
         if (readBack && 'records' in readBack && readBack.records[0]) {
           element = parseElementRecord(readBack.records[0]);
           if (element?.created_by) {
@@ -917,13 +867,17 @@ export class VectorPlaceStore {
   }
 
   private async readSingleElement(tileKey: string, rangeKey: string): Promise<CanvasElement | null> {
-    const [page] = await this.db.read([
-      {
-        schema: ELEMENT_SCHEMA,
-        key: { hash: tileKey, range: rangeKey },
-        ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
-      },
-    ]);
+    const {
+      results: [page],
+    } = await this.db.read({
+      reads: [
+        {
+          schema: ELEMENT_SCHEMA,
+          key: { hash: tileKey, range: rangeKey },
+          ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
+        },
+      ],
+    });
     if (page && 'records' in page && page.records[0]) {
       const parsed = parseElementRecord(page.records[0]);
       if (parsed?.created_by) {
@@ -947,7 +901,7 @@ export class VectorPlaceStore {
           sync_ms: 0,
         });
         (err as AppApiError & { latest?: CanvasElement | null }).latest = fresh;
-      } else if (err.reason === 'absent') {
+      } else if (err.error.reason === 'absent') {
         if (this.indexDelete(tileKey, rangeKey)) {
           this.emit({
             type: 'delta',
@@ -1070,7 +1024,7 @@ export class VectorPlaceStore {
         tile_key: tileKey,
         range_key: rangeKey,
         code: err.code,
-        ...(err.reason ? { reason: err.reason } : {}),
+        ...(err.error.reason ? { reason: err.error.reason } : {}),
         message: err.message,
         status: err.status,
         ...(latest !== undefined ? { latest } : {}),
@@ -1161,7 +1115,7 @@ export class VectorPlaceStore {
 
       let writeRes;
       try {
-        writeRes = await this.db.write(mutations, { idempotencyKey: randomUUID() });
+        writeRes = await this.db.write({ mutations }, { idempotencyKey: randomUUID() });
       } catch (err) {
         if (err instanceof AppApiError && err.code === 'conflict') {
           await this.refreshOnConflict(existing.tile_key, existing.range_key, err);
@@ -1231,16 +1185,18 @@ export class VectorPlaceStore {
     let writeRes;
     try {
       writeRes = await this.db.write(
-        [
-          {
-            schema: ELEMENT_SCHEMA,
-            op: 'replace',
-            key: { hash: existing.tile_key, range: existing.range_key },
-            revision: existing.revision,
-            record: nextRecord,
-            ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
-          },
-        ],
+        {
+          mutations: [
+            {
+              schema: ELEMENT_SCHEMA,
+              op: 'replace',
+              key: { hash: existing.tile_key, range: existing.range_key },
+              revision: existing.revision,
+              record: nextRecord,
+              ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
+            },
+          ],
+        },
         { idempotencyKey: randomUUID() },
       );
     } catch (err) {
@@ -1397,7 +1353,7 @@ export class VectorPlaceStore {
         ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
       }));
 
-      const writeRes = await this.db.write(mutations, { idempotencyKey: randomUUID() });
+      const writeRes = await this.db.write({ mutations }, { idempotencyKey: randomUUID() });
 
       if (writeRes.status === 'applied') {
         const readBackMap = new Map<string, CanvasElement>();
@@ -1718,11 +1674,11 @@ export class VectorPlaceStore {
 
       let writeRes;
       try {
-        writeRes = await this.db.write(chunkMutations, { idempotencyKey: randomUUID() });
+        writeRes = await this.db.write({ mutations: chunkMutations }, { idempotencyKey: randomUUID() });
       } catch (err) {
         if (err instanceof AppApiError && err.code === 'conflict') {
-          if (err.index !== undefined) {
-            const hit = itemOffsets.find((o) => err.index! >= o.start && err.index! < o.end);
+          if (err.error.index !== undefined) {
+            const hit = itemOffsets.find((o) => err.error.index! >= o.start && err.error.index! < o.end);
             if (hit) {
               await this.refreshOnConflict(hit.item.existing.tile_key, hit.item.existing.range_key, err);
             }
@@ -1752,16 +1708,16 @@ export class VectorPlaceStore {
         for (const { item, start, end } of itemOffsets) {
           const isExactTarget =
             err instanceof AppApiError &&
-            err.index !== undefined &&
-            err.index >= start &&
-            err.index < end;
+            err.error.index !== undefined &&
+            err.error.index >= start &&
+            err.error.index < end;
           const entry = this.toBatchError(
             item.inputIndex,
             item.existing.tile_key,
             item.existing.range_key,
             err,
           );
-          if (!isExactTarget && err instanceof AppApiError && err.index !== undefined) {
+          if (!isExactTarget && err instanceof AppApiError && err.error.index !== undefined) {
             delete entry.latest;
           }
           errors.push(entry);
@@ -1880,11 +1836,11 @@ export class VectorPlaceStore {
   }
 
   async listCanvases(): Promise<CanvasListResult> {
-    const reply = await this.db.databases({ action: 'list' });
+    const reply = await this.db.databasesListAction({ action: 'list' });
     this.userHash = reply.user_hash ?? this.userHash;
     const canvases: CanvasSummary[] = (reply.databases ?? []).map((item) => {
       const isDefault = Boolean(item.default);
-      const id = String(item.id ?? item.databaseId ?? (isDefault ? 'personal' : ''));
+      const id = String(item.id ?? (isDefault ? 'personal' : ''));
       const name = this.canvasLabel(id, String(item.name ?? (isDefault ? 'Personal' : id.slice(0, 12))));
       return {
         id,
@@ -1910,17 +1866,17 @@ export class VectorPlaceStore {
     if (!clean || clean === 'personal') {
       this.databaseSelector = undefined;
     } else {
-      const list = await this.db.databases({ action: 'list' });
+      const list = await this.db.databasesListAction({ action: 'list' });
       const found = (list.databases ?? []).find(
         (item) =>
-          String(item.id ?? item.databaseId ?? '') === clean ||
+          String(item.id ?? '') === clean ||
           String(item.name ?? '') === clean,
       );
       if (!found) {
         throw new Error(`Canvas database "${clean}" is not registered on this node.`);
       }
       this.databaseSelector =
-        found.default === true ? undefined : String(found.id ?? found.databaseId ?? clean);
+        found.default === true ? undefined : String(found.id ?? clean);
     }
 
     this.switchEpoch += 1;
@@ -1953,7 +1909,7 @@ export class VectorPlaceStore {
     pending: PendingProposal[];
   }> {
     const database = await this.createCanvasDatabase(name, requestId);
-    const createdId = String(database.id ?? database.databaseId);
+    const createdId = String(database.id);
     const switched = await this.selectCanvas(createdId);
     return {
       database,
@@ -1969,20 +1925,20 @@ export class VectorPlaceStore {
       throw new Error('Canvas name is required.');
     }
     if (cleanName.length > 128) throw new Error('Use a canvas name of at most 128 characters.');
-    const reply = await this.db.databases(
+    const reply = await this.db.databasesCreateAction(
       { action: 'create', name: `canvas-${requestId}` },
       { idempotencyKey: requestId },
     );
-    this.rememberCanvasName(String(reply.database.id ?? reply.database.databaseId), cleanName);
+    this.rememberCanvasName(String(reply.database.id), cleanName);
     return reply.database;
   }
 
   /** Background invite recovery must never switch the canvas being edited. */
   async createInvitationCanvas(name: string, requestId: string): Promise<DatabasesListItem> {
     const database = await this.createCanvasDatabase(name, requestId);
-    const databaseId = String(database.id ?? database.databaseId ?? '');
+    const databaseId = String(database.id ?? '');
     if (!databaseId) throw new Error('The new canvas has no database id.');
-    const schemas = await this.db.databases({ action: 'schemas', database: databaseId });
+    const schemas = await this.db.databasesSchemasAction({ action: 'schemas', database: databaseId });
     if (!(schemas.schemas ?? []).some(isCanvasSchema)) {
       await this.declareCanvasSchema(databaseId);
     }
@@ -2004,11 +1960,11 @@ export class VectorPlaceStore {
     }
     const cleanName = typeof name === 'string' && name.trim().length > 0 ? name.trim() : undefined;
     if (cleanName && cleanName.length > 128) throw new Error('Use a canvas name of at most 128 characters.');
-    const reply = await this.db.databases({
+    const reply = await this.db.databasesAcceptAction({
       action: 'accept',
       link: cleanLink,
     });
-    const acceptedId = String(reply.database.id ?? reply.database.databaseId ?? cleanName ?? '');
+    const acceptedId = String(reply.database.id ?? cleanName ?? '');
     if (!acceptedId) {
       throw new Error('Accepted canvas reply did not include a database id.');
     }
@@ -2034,7 +1990,7 @@ export class VectorPlaceStore {
     let grants_error_code: string | null = null;
 
     try {
-      const shareReply = await this.db.databases({
+      const shareReply = await this.db.databasesShareLinkAction({
         action: 'share_link',
         ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
       });
@@ -2050,7 +2006,7 @@ export class VectorPlaceStore {
     }
 
     try {
-      const grantsReply = await this.db.databases({
+      const grantsReply = await this.db.databasesGrantsAction({
         action: 'grants',
         ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
       });
@@ -2108,7 +2064,7 @@ export class VectorPlaceStore {
         ? Math.floor(periodMs)
         : undefined;
 
-    return await this.db.databases({
+    return await this.db.databasesGrantAction({
       action: 'grant',
       ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
       grantee: cleanGrantee,
@@ -2125,13 +2081,17 @@ export class VectorPlaceStore {
     let revision = existing?.revision;
 
     if (!revision) {
-      const [page] = await this.db.read([
-        {
-          schema: ELEMENT_SCHEMA,
-          key: { hash: tileKey, range: rangeKey },
-          ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
-        },
-      ]);
+      const {
+        results: [page],
+      } = await this.db.read({
+        reads: [
+          {
+            schema: ELEMENT_SCHEMA,
+            key: { hash: tileKey, range: rangeKey },
+            ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
+          },
+        ],
+      });
       if (page && 'records' in page && page.records[0]) {
         revision = page.records[0].revision;
       }
@@ -2145,15 +2105,17 @@ export class VectorPlaceStore {
     let writeRes;
     try {
       writeRes = await this.db.write(
-        [
-          {
-            schema: ELEMENT_SCHEMA,
-            op: 'delete',
-            key: { hash: tileKey, range: rangeKey },
-            revision,
-            ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
-          },
-        ],
+        {
+          mutations: [
+            {
+              schema: ELEMENT_SCHEMA,
+              op: 'delete',
+              key: { hash: tileKey, range: rangeKey },
+              revision,
+              ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
+            },
+          ],
+        },
         { idempotencyKey },
       );
     } catch (err) {
@@ -2321,11 +2283,11 @@ export class VectorPlaceStore {
 
       let writeRes;
       try {
-        writeRes = await this.db.write(mutations, { idempotencyKey: randomUUID() });
+        writeRes = await this.db.write({ mutations }, { idempotencyKey: randomUUID() });
       } catch (err) {
         if (err instanceof AppApiError && err.code === 'conflict') {
-          if (err.index !== undefined && slice[err.index]) {
-            const hit = slice[err.index]!;
+          if (err.error.index !== undefined && slice[err.error.index]) {
+            const hit = slice[err.error.index]!;
             await this.refreshOnConflict(hit.tile_key, hit.range_key, err);
           } else {
             try {
@@ -2342,9 +2304,9 @@ export class VectorPlaceStore {
         }
         for (let j = 0; j < slice.length; j++) {
           const item = slice[j]!;
-          const isExactTarget = err instanceof AppApiError && err.index === j;
+          const isExactTarget = err instanceof AppApiError && err.error.index === j;
           const entry = this.toBatchError(item.index, item.tile_key, item.range_key, err);
-          if (!isExactTarget && err instanceof AppApiError && err.index !== undefined) {
+          if (!isExactTarget && err instanceof AppApiError && err.error.index !== undefined) {
             delete entry.latest;
           }
           errors.push(entry);
@@ -2505,7 +2467,7 @@ export class VectorPlaceStore {
       if (isSchemaAbsent(err)) {
         this.connectionState = 'waiting_schema';
         this.lastError = 'Waiting for canvas owner to initialize vectorplace/Element schema.';
-      } else if (isBusy(err) || err instanceof TransportError) {
+      } else if (isRetryable(err) || err instanceof TransportError) {
         this.connectionState = 'reconnecting';
         this.lastError = err.message;
       } else {
@@ -2524,7 +2486,7 @@ export class VectorPlaceStore {
     for (const [mutationId, prop] of this.pendingProposals) {
       if (epoch !== this.switchEpoch) return;
       try {
-        const res = await this.db.databases({
+        const res = await this.db.databasesWriteStatusAction({
           action: 'write_status',
           ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
           mutation_id: mutationId,
