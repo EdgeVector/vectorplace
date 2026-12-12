@@ -233,6 +233,18 @@ def reader_refused(session, database):
     report("Reader write was refused and left no Reader sticky on the canvas.")
 
 
+def diagnose(session):
+    """On failure, print what each node's VectorPlace and the session report."""
+    status = session.dev("status", "--json", check=False, timeout=60)
+    report(f"lastdb dev status: {status.stdout.strip()[:3000]}")
+    database = (decode_last_json(status.stdout) or {}).get("database")
+    for node in ROLES:
+        arguments = ["status", "--json"] + (["--db", database] if database else [])
+        result = session.vectorplace(node, *arguments, timeout=60)
+        report(f"{node} vectorplace status exit={result.returncode}: {result.stdout.strip()[:1500]} "
+               f"stderr={result.stderr.strip()[-800:]}")
+
+
 def require_ci():
     if os.environ.get("GITHUB_ACTIONS") != "true":
         fail("share_actions_only")
@@ -310,6 +322,9 @@ def main():
     scratch = Path(os.environ.get("RUNNER_TEMP") or "/tmp").resolve()
     try:
         share(session, people_source, args.version, scratch)
+    except Failure:
+        diagnose(session)
+        raise
     finally:
         session.dev("down", "--delete", check=False, timeout=120)
     report("The session's nodes and relay stopped and its directory was removed.")
