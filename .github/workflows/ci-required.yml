@@ -3,21 +3,20 @@ name: ci-required
 # Gate of record for EdgeVector/vectorplace.
 # `qualify` covers syntax and the launcher. `org-share` is the end-to-end proof
 # that a VectorPlace canvas shared through a LastDB Org actually syncs across
-# publisher, writer, and reader roles (Tom, 2026-12-04). Modeled on
-# EdgeVector/people's loopback reference_relay sharing checks: released LastDB
-# on macOS arm64, source-matched reference_relay on 127.0.0.1 (zero AWS traffic,
-# zero repo secrets), People from its App Registry release (the range in
-# lastdb-app.json dependencies), VectorPlace from this checkout, and
-# offline-initialized publisher, writer, and reader homes.
+# publisher, writer, and reader roles (Tom, 2026-12-04): released LastDB on
+# macOS arm64, `lastdb dev up --preset org` with People from its App Registry
+# release (the range in lastdb-app.json dependencies), so the session runs on a
+# loopback `lastdb dev-relay` (zero AWS traffic, zero repo secrets, no cloud
+# account on any node), and VectorPlace installed from this checkout with
+# `lastdb dev install`.
 #
 # Which LastDB (Tom, 2026-12-07): LastDB keeps the app contract and proves it on
 # every build. This app proves itself on a released LastDB, here. `org-share`
 # runs twice, on the newest stable release and the newest nightly. Both lanes
 # stay. Stable lane advisory until a stable LastDB with app API 2 ships;
 # re-require it after that release. The nightly is a warning too: a failure
-# there does not fail the run and does not block a merge. This app does not
-# build LastDB; only reference_relay, a harness the release bundle does not
-# ship, is compiled from the LastDB source at the commit the release names.
+# there does not fail the run and does not block a merge. This app builds no
+# LastDB program; it runs the released programs only.
 # The final job `ci-required` is the protected status name. Keep it verbatim.
 
 on:
@@ -25,7 +24,7 @@ on:
     branches: [main]
   push:
     branches: [main]
-  # Hourly, like people's minute-41 poll. Cheap: two macOS jobs (stable and nightly) on loopback reference_relay.
+  # Hourly, like people's minute-41 poll. Cheap: two macOS jobs (stable and nightly) on a loopback dev relay.
   schedule:
     - cron: '41 * * * *'
   workflow_dispatch:
@@ -46,8 +45,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: App CI rules (warnings until the findings are fixed)
+      - name: App CI rules
         uses: EdgeVector/.github/app-ci-rules@a8f003dbf8c78e56dfa5801ea0435be74965c5dc
+        with:
+          fail-on-findings: "true"
       - name: Check that CI points down the layers
         uses: EdgeVector/.github/repo-layer-check@a8f003dbf8c78e56dfa5801ea0435be74965c5dc
         with:
@@ -66,7 +67,7 @@ jobs:
       - name: Probe launcher command
         run: ./bin/vectorplace --version
       - name: Org-share recipe syntax
-        run: python3 -m py_compile ci/vectorplace_org_share.py ci/vectorplace_people_invites.py
+        run: python3 -m py_compile ci/vectorplace_org_share.py
       - name: Browser operation syntax
         run: bun build --target=bun --outdir "${RUNNER_TEMP}/vp-ci-browser" ci/vectorplace_browser.mjs
 
@@ -107,7 +108,7 @@ jobs:
         uses: EdgeVector/.github/lastdb-node@a8f003dbf8c78e56dfa5801ea0435be74965c5dc
         with:
           channel: ${{ matrix.lastdb }}
-          # The recipe starts its own publisher, writer, and reader nodes.
+          # The recipe starts its nodes with `lastdb dev up`.
           start: "false"
       - name: Record the selected LastDB
         env:
@@ -120,68 +121,23 @@ jobs:
         run: |
           set -euo pipefail
           # The shared action verified the tarball and both programs against the release
-          # manifest. Check here what the later steps rely on: the channel, the source
-          # commit that reference_relay is built from, and the version the programs report.
+          # manifest. Check here what the later steps rely on: the channel and the version
+          # the CLI reports.
           test "$CHANNEL" = "$WANT_CHANNEL"
           [[ "$SOURCE" =~ ^[0-9a-f]{40}$ ]]
           test -n "$VERSION"
-          for name in lastdb lastdbd; do
-            test -x "$BIN/$name"
-            test "$("$BIN/$name" --version)" = "$name $VERSION"
-          done
+          test -x "$BIN/lastdb"
+          test "$("$BIN/lastdb" --version)" = "lastdb $VERSION"
           {
             printf 'LASTDB_CHANNEL=%s\n' "$CHANNEL"
             printf 'LASTDB_BIN=%s\n' "$BIN"
             printf 'LASTDB_VERSION=%s\n' "$VERSION"
-            printf 'LASTDB_SOURCE_COMMIT=%s\n' "$SOURCE"
           } >> "$GITHUB_ENV"
           {
             printf 'LastDB %s: `%s` (`%s`)\n\n' "$CHANNEL" "$TAG" "$VERSION"
             printf 'LastDB source: `%s`\n\n' "$SOURCE"
             printf 'VectorPlace source: `%s`\n' "$GITHUB_SHA"
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Check out LastDB source for reference_relay
-        env:
-          GIT_TERMINAL_PROMPT: "0"
-        run: |
-          set -euo pipefail
-          # Source-matched checkout for building reference_relay (never rebuild lastdb/lastdbd).
-          source="$RUNNER_TEMP/lastdb-source"
-          env -u GH_TOKEN -u GITHUB_TOKEN git clone --no-checkout --filter=blob:none \
-            https://github.com/EdgeVector/lastdb.git "$source"
-          git -C "$source" checkout --detach "$LASTDB_SOURCE_COMMIT"
-          test "$(git -C "$source" rev-parse HEAD)" = "$LASTDB_SOURCE_COMMIT"
-          test -f "$source/lastdb_node/environments.json"
-          test -f "$source/reference_relay/Cargo.toml"
-          printf 'LASTDB_SOURCE=%s\n' "$source" >> "$GITHUB_ENV"
-      - name: Install Rust toolchain for reference_relay
-        working-directory: ${{ runner.temp }}/lastdb-source
-        run: |
-          set -euo pipefail
-          if [ -f rust-toolchain.toml ]; then
-            rustup toolchain install --profile minimal
-          fi
-          rustup show active-toolchain
-      - name: Cache reference_relay build dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: ${{ runner.temp }}/lastdb-source -> target
-          # Both legs share this cache name. rust-cache adds the runner, the Rust toolchain
-          # and a hash of the lock files of the checked-out LastDB commit, so a leg gets a
-          # full match only when its dependencies match, and the nearest cache otherwise.
-          # rust-cache ignores a `key` input when `shared-key` is set.
-          shared-key: reference-relay-macos-release
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Build source-matched reference_relay
-        working-directory: ${{ runner.temp }}/lastdb-source
-        env:
-          CARGO_TERM_COLOR: always
-        run: |
-          set -euo pipefail
-          cargo build --locked --release -p reference_relay --bin reference_relay
-          cp -f target/release/reference_relay "$LASTDB_BIN/reference_relay"
-          chmod 755 "$LASTDB_BIN/reference_relay"
-          test -x "$LASTDB_BIN/reference_relay"
       - name: Fetch People from the App Registry (range from lastdb-app.json)
         id: people
         uses: EdgeVector/.github/app-dependency@a8f003dbf8c78e56dfa5801ea0435be74965c5dc
@@ -195,57 +151,25 @@ jobs:
           set -euo pipefail
           # The action resolved the range declared in lastdb-app.json, verified the signed
           # list and the tarball, and checked that the release manifest names that version.
+          # `lastdb dev up --preset org` runs the developer preset People ships in client/.
           test -x "$PEOPLE_PATH/src/people"
+          test -f "$PEOPLE_PATH/client/dev-org.json"
+          test -f "$PEOPLE_PATH/client/dev_org.py"
           printf 'PEOPLE_SOURCE=%s\n' "$PEOPLE_PATH" >> "$GITHUB_ENV"
-      - name: Run VectorPlace Org sharing on loopback reference_relay
+      - name: Run VectorPlace Org sharing on a lastdb dev Org session
         env:
-          PYTHONPATH: ${{ github.workspace }}/people-source/ci:${{ github.workspace }}/people-source/ci/lib
           PYTHONPYCACHEPREFIX: ${{ runner.temp }}/pycache
+          # The session directory lives in the runner's temporary directory.
+          XDG_STATE_HOME: ${{ runner.temp }}/state
         run: |
           set -euo pipefail
-          # Loopback-only source-matched reference_relay: zero AWS traffic, zero repo secrets.
-          work="$(mktemp -d "$RUNNER_TEMP/vp-reference-relay.XXXXXXXX")"
-          relay="$LASTDB_BIN/reference_relay"
-          if [ ! -x "$relay" ]; then
-            printf 'reference_relay is missing or not executable: %s\n' "$relay" >&2
-            exit 1
-          fi
+          # `lastdb dev up` with no --env syncs over its own loopback relay: zero AWS
+          # traffic, zero repo secrets, no cloud account.
           unset GH_TOKEN GITHUB_TOKEN AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN \
             LASTDB_DEV_ENVIRONMENTS_JSON LASTDB_DEV_ENVIRONMENTS_FILE
-          "$relay" --listen 127.0.0.1:0 --data-dir "$work/relay-data" > "$work/relay.addr" 2> "$work/relay.log" &
-          relay_pid=$!
-          cleanup() {
-            rc=$?
-            if [ "$rc" -ne 0 ] && [ -s "$work/relay.log" ]; then
-              echo "--- reference_relay log tail (last 50 lines) ---" >&2
-              tail -n 50 "$work/relay.log" >&2 || true
-            fi
-            kill "$relay_pid" 2>/dev/null || true
-            wait "$relay_pid" 2>/dev/null || true
-            rm -rf -- "$work"
-            exit "$rc"
-          }
-          trap cleanup EXIT
-          addr=""
-          for _ in {1..100}; do
-            if [ -s "$work/relay.addr" ]; then
-              IFS= read -r addr < "$work/relay.addr" || true
-              if [[ "$addr" =~ ^127\.0\.0\.1:[1-9][0-9]{0,4}$ ]]; then
-                break
-              fi
-            fi
-            kill -0 "$relay_pid"
-            sleep 0.1
-          done
-          if [[ ! "$addr" =~ ^127\.0\.0\.1:[1-9][0-9]{0,4}$ ]]; then
-            echo "reference_relay did not print a valid loopback listen address" >&2
-            exit 1
-          fi
-          export RELAY_URL="http://$addr"
-          export LASTDB_RELAY_URL="http://$addr"
-          printf 'Loopback reference_relay on LastDB %s `%s`: `%s` (zero AWS traffic)\n' \
-            "$LASTDB_CHANNEL" "$LASTDB_VERSION" "$RELAY_URL" >> "$GITHUB_STEP_SUMMARY"
-          python3 ci/vectorplace_org_share.py --reference-relay --bin-dir "$LASTDB_BIN" --version "$LASTDB_VERSION"
+          mkdir -p -m 700 "$XDG_STATE_HOME"
+          python3 ci/vectorplace_org_share.py --cli "$LASTDB_BIN/lastdb" \
+            --people-source "$PEOPLE_SOURCE" --version "$LASTDB_VERSION"
       - name: Warn when the nightly breaks this app
         if: ${{ failure() && matrix.lastdb == 'nightly' }}
         shell: bash
