@@ -2012,7 +2012,7 @@ export class VectorPlaceStore {
       });
       members = (grantsReply.members ?? []).map((m) => ({
         ...m,
-        grantee: m.nodeKey,
+        grantee: m.node_key,
         expires_at_ms: m.until_ms,
       }));
       grants = {
