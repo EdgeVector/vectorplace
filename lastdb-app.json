@@ -1,7 +1,7 @@
 {
   "app_id": "vectorplace",
-  "app_api_version": 2,
-  "version": "0.4.1",
+  "app_api_version": 3,
+  "version": "0.5.0",
   "skills": {
     "vectorplace-edit-canvas": {
       "path": "skills/vectorplace-edit-canvas/SKILL.md",
@@ -36,7 +36,7 @@
     "homepage_url": "https://github.com/EdgeVector/vectorplace"
   },
   "dependencies": {
-    "people": "^1.1.0"
+    "people": "^3.0.0"
   },
   "access": {
     "read": [
