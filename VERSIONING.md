@@ -12,7 +12,7 @@ A `stable` registry channel is a distribution lane. It does not change the app's
 - **Schema and existing canvas preservation**:
   - `vectorplace/Element` `HashRange` schema identity, tile hash key (`t:<col>:<row>`), chronological range key (`<13-digit-created_ms>#<element_id>`), and existing element fields remain compatible across `0.2.x` upgrades.
 - **LastDB node access**:
-  - Declares app API version 5 and uses `@lastdb/app-sdk` 5.1.0 over `LASTDB_SOCKET_PATH` (else the owner socket in `LASTDB_HOME`) with `read`/`write` access scoped to `vectorplace/Element` and extensions `changes` and `databases`.
+  - Declares app API version 5 and uses `@lastdb/app-sdk` 5.1.1 over `LASTDB_SOCKET_PATH` (else the owner socket in `LASTDB_HOME`) with `read`/`write` access scoped to `vectorplace/Element` and extensions `changes` and `databases`.
 
 VectorPlace 0.5 moves to app API 3 and People `^3.0.0`, People's first app API 3 release. A LastDB node registers only apps that declare its app API version, so 0.5 runs only on a LastDB that speaks app API 3; older nodes keep resolving 0.4.x from their own lists. The canvas schema, its keys and fields, the CLI and HTTP surfaces are unchanged. The share view's grant members now pass through the node's `node_key` spelling; `grantee` keeps the member's node key.
 
