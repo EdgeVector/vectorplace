@@ -207,7 +207,7 @@ function buildBuiltinPrismCommands(ctx) {
       title: 'Mark Updates Seen',
       subtitle:
         unseenCount !== null && unseenCount > 0
-          ? `Clear ${unseenCount} unseen change highlight${unseenCount === 1 ? '' : 's'} from /v1/x/changes`
+          ? `Clear ${unseenCount} unseen change highlight${unseenCount === 1 ? '' : 's'} from /app/x/changes`
           : 'Acknowledge recent collaborator updates and clear amber highlights',
       keywords: 'diff digest updates seen clear away notifications',
       icon: '✦',

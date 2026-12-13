@@ -51,7 +51,7 @@ separately. **Copy again** copies the same prepared invitation.
 
 Use LastDB 0.23.97 or newer for the installed invitation flow. LastDB 0.23.96
 exposes the mailbox interface, but its managed installer rejects mailbox-enabled
-apps. People 3.0.0 or newer in the 3.x series is an installed app dependency. **Create only** still makes
+apps. People 4.0.0 or newer in the 4.x series is an installed app dependency. **Create only** still makes
 a local canvas. Older read links and manual grants remain under **Advanced access
 and older links** for existing installations.
 

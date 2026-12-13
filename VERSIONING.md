@@ -12,7 +12,7 @@ A `stable` registry channel is a distribution lane. It does not change the app's
 - **Schema and existing canvas preservation**:
   - `vectorplace/Element` `HashRange` schema identity, tile hash key (`t:<col>:<row>`), chronological range key (`<13-digit-created_ms>#<element_id>`), and existing element fields remain compatible across `0.2.x` upgrades.
 - **LastDB node access**:
-  - Declares app API version 3 and uses `@lastdb/app-sdk` 3.0.0 over `LASTDB_SOCKET_PATH` (else the owner socket in `LASTDB_HOME`) with `read`/`write` access scoped to `vectorplace/Element` and extensions `changes` and `databases`.
+  - Declares app API version 5 and uses `@lastdb/app-sdk` 5.1.0 over `LASTDB_SOCKET_PATH` (else the owner socket in `LASTDB_HOME`) with `read`/`write` access scoped to `vectorplace/Element` and extensions `changes` and `databases`.
 
 VectorPlace 0.5 moves to app API 3 and People `^3.0.0`, People's first app API 3 release. A LastDB node registers only apps that declare its app API version, so 0.5 runs only on a LastDB that speaks app API 3; older nodes keep resolving 0.4.x from their own lists. The canvas schema, its keys and fields, the CLI and HTTP surfaces are unchanged. The share view's grant members now pass through the node's `node_key` spelling; `grantee` keeps the member's node key.
 
@@ -21,3 +21,7 @@ An incompatible public change increments the experimental minor version after co
 ## Version sources and release evidence
 
 `lastdb-app.json` and `package.json` declare the app release version; runtime `vectorplace --version` and `bin/vectorplace --version` derive from `lastdb-app.json`. `scripts/check-app-versioning.py` verifies source alignment in `ci-required.yml` (`qualify`), while the required `org-share` job exercises publisher, writer, and reader sharing on a released LastDB with `lastdb dev up --preset org` and its loopback dev relay.
+
+## 0.6.0
+
+This release requires LastDB app API 5. Nodes on earlier app APIs must use the previous compatible release. Required app versions are `people ^4.0.0`.

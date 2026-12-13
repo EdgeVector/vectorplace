@@ -13,7 +13,7 @@ name: ci-required
 # Which LastDB (Tom, 2026-12-07): LastDB keeps the app contract and proves it on
 # every build. This app proves itself on a released LastDB, here. `org-share`
 # runs twice, on the newest stable release and the newest nightly. Both lanes
-# stay. Stable lane advisory until a stable LastDB with app API 3 ships;
+# stay. Stable lane advisory until a stable LastDB with app API 5 ships;
 # re-require it after that release. The nightly is a warning too: a failure
 # there does not fail the run and does not block a merge. This app builds no
 # LastDB program; it runs the released programs only.
@@ -77,7 +77,7 @@ jobs:
       fail-fast: false
       matrix:
         lastdb: [stable, nightly]
-    # Stable lane advisory until a stable LastDB with app API 3 ships; re-require it after that release.
+    # Stable lane advisory until a stable LastDB with app API 5 ships; re-require it after that release.
     # The nightly stays a warning as well. Either lane failing leaves this job's
     # result success, so `ci-required` (which needs `org-share`) is not blocked.
     continue-on-error: true
@@ -144,9 +144,9 @@ jobs:
         with:
           app-id: people
           path: people-source
-          # People 3.0.0 is People's first app API 3 listing; the action's default list is app API 1.
-          api-version: "3"
-          # No stable app API 3 list exists until a stable LastDB with app API 3 ships, so read
+          # People 4.0.0 is People's first app API 5 listing; the action's default list is app API 1.
+          api-version: "5"
+          # No stable app API 5 list exists until a stable LastDB with app API 5 ships, so read
           # the next list; return to the default stable channel after that release.
           channel: next
       - name: Use the People release

@@ -4388,7 +4388,7 @@ function renderDiffDigestUi() {
   if (count === 0) {
     const empty = document.createElement('div');
     empty.className = 'rail-empty-hint';
-    empty.textContent = 'You are all caught up with local /v1/x/changes.';
+    empty.textContent = 'You are all caught up with local /app/x/changes.';
     diffList.appendChild(empty);
   } else {
     const entries = [...state.unseenChanges.values()].sort((a, b) => b.atMs - a.atMs);
@@ -8240,7 +8240,7 @@ function buildStampDrawer() {
 }
 
 // ============================================================================
-// LIVE SSE SYNC STREAM (/api/events -> /v1/x/changes)
+// LIVE SSE SYNC STREAM (/api/events -> /app/x/changes)
 // ============================================================================
 
 function connectEvents() {
