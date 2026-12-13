@@ -262,7 +262,7 @@ if (command === 'serve') {
   await store.init();
   let invitations: VectorPlaceInvitations | undefined;
   try { invitations = new VectorPlaceInvitations(store); }
-  catch { console.warn('People invitations need the current LastDB launcher and People 3.x. Local canvases and older links remain available.'); }
+  catch { console.warn('People invitations need the current LastDB launcher and People 4.x. Local canvases and older links remain available.'); }
   const server = startServerWithFallback(store, { host, port, explicitPort, invitations });
   invitations?.start();
   const info = store.getInfo();

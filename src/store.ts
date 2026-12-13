@@ -1642,7 +1642,7 @@ export class VectorPlaceStore {
       return { status: 'refused', updated, pending, moved, errors };
     }
 
-    // Pack into atomic /v1/write chunks of at most 64 mutations without splitting any cross-tile move.
+    // Pack into atomic /app/write chunks of at most 64 mutations without splitting any cross-tile move.
     const MAX_MUTATIONS_PER_BATCH = 64;
     const chunks: PreparedBatchUpdate[][] = [];
     let currentChunk: PreparedBatchUpdate[] = [];
