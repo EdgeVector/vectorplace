@@ -38,7 +38,16 @@ python3 "$actions_root/app-dependency/fetch.py" \
   --channel next \
   --api-version 5
 
-test -x "$people_path/src/people"
 test -f "$people_path/client/dev-org.json"
 test -f "$people_path/client/dev_org.py"
+# People 4.x installs as the Rust CLI at dist/people; registry tarball is source.
+if [ -f "$people_path/scripts/registry-prepare.sh" ]; then
+  (cd "$people_path" && bash scripts/registry-prepare.sh)
+  test -x "$people_path/dist/people"
+elif [ -x "$people_path/src/people" ]; then
+  :
+else
+  echo "gates_prepare: People checkout has neither dist/people nor src/people" >&2
+  exit 1
+fi
 printf 'PEOPLE_SOURCE=%s\n' "$people_path" >> "$GITHUB_ENV"
