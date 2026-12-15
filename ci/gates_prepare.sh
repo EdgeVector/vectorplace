@@ -14,7 +14,7 @@ for attempt in 1 2 3; do
 done
 
 # Pin matches EdgeVector/.github in CI workflows (may not be on main yet).
-GITHUB_ACTIONS_SHA=e22b2966208e1fda42e1cee1a8c5ddff53d5bb6b
+GITHUB_ACTIONS_SHA=8f54c28453e3ae2297e7ede874a168ef0c3d68cc
 actions_root="$RUNNER_TEMP/ev-github"
 rm -rf "$actions_root"
 git init "$actions_root"
@@ -26,12 +26,13 @@ test "$(git -C "$actions_root" rev-parse HEAD)" = "$GITHUB_ACTIONS_SHA"
 bash "$actions_root/lastdb_contract/install.sh"
 
 contract_venv="${RUNNER_TEMP}/lastdb-contract-venv"
-test -x "$contract_venv/bin/python3"
+py="$contract_venv/bin/python3"
+test -x "$py"
 export PATH="$contract_venv/bin:$PATH"
 
 people_path="$RUNNER_TEMP/people-source"
 rm -rf "$people_path"
-python3 "$actions_root/app-dependency/fetch.py" \
+"$py" "$actions_root/app-dependency/fetch.py" \
   --app-id people \
   --path "$people_path" \
   --manifest lastdb-app.json \
