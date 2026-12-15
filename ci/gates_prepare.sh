@@ -14,7 +14,7 @@ for attempt in 1 2 3; do
 done
 
 # Pin matches EdgeVector/.github in CI workflows (may not be on main yet).
-GITHUB_ACTIONS_SHA=8f54c28453e3ae2297e7ede874a168ef0c3d68cc
+GITHUB_ACTIONS_SHA=d449647f04e8ff727484074a7ec23053bc2d6d7e
 actions_root="$RUNNER_TEMP/ev-github"
 rm -rf "$actions_root"
 git init "$actions_root"
