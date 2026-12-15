@@ -25,6 +25,10 @@ test "$(git -C "$actions_root" rev-parse HEAD)" = "$GITHUB_ACTIONS_SHA"
 
 bash "$actions_root/lastdb_contract/install.sh"
 
+contract_venv="${RUNNER_TEMP}/lastdb-contract-venv"
+test -x "$contract_venv/bin/python3"
+export PATH="$contract_venv/bin:$PATH"
+
 people_path="$RUNNER_TEMP/people-source"
 rm -rf "$people_path"
 python3 "$actions_root/app-dependency/fetch.py" \
