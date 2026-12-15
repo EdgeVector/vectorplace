@@ -13,13 +13,14 @@ for attempt in 1 2 3; do
   test "$attempt" -lt 3 || exit 1
 done
 
-# Pin matches EdgeVector/.github in CI workflows.
+# Pin matches EdgeVector/.github in CI workflows (may not be on main yet).
 GITHUB_ACTIONS_SHA=e22b2966208e1fda42e1cee1a8c5ddff53d5bb6b
 actions_root="$RUNNER_TEMP/ev-github"
-if [ ! -d "$actions_root/.git" ]; then
-  git clone --depth 1 https://github.com/EdgeVector/.github.git "$actions_root"
-  git -C "$actions_root" checkout --detach "$GITHUB_ACTIONS_SHA"
-fi
+rm -rf "$actions_root"
+git init "$actions_root"
+git -C "$actions_root" remote add origin https://github.com/EdgeVector/.github.git
+git -C "$actions_root" fetch --depth 1 origin "$GITHUB_ACTIONS_SHA"
+git -C "$actions_root" checkout -q FETCH_HEAD
 test "$(git -C "$actions_root" rev-parse HEAD)" = "$GITHUB_ACTIONS_SHA"
 
 bash "$actions_root/lastdb_contract/install.sh"
