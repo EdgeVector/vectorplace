@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Org-share gate setup: dependencies and People from the App Registry (Tom, 2026-12-15).
+# Expects LASTDB_BIN from app-lastdb-gates. Writes PEOPLE_SOURCE to GITHUB_ENV.
+set -euo pipefail
+
+test "$(uname -s)" = Darwin
+test "$(uname -m)" = arm64
+test -n "${LASTDB_BIN:-}"
+test -x "$LASTDB_BIN/lastdb"
+
+for attempt in 1 2 3; do
+  bun install --frozen-lockfile && break
+  test "$attempt" -lt 3 || exit 1
+done
+
+# Pin matches EdgeVector/.github in CI workflows.
+GITHUB_ACTIONS_SHA=e22b2966208e1fda42e1cee1a8c5ddff53d5bb6b
+actions_root="$RUNNER_TEMP/ev-github"
+if [ ! -d "$actions_root/.git" ]; then
+  git clone --depth 1 https://github.com/EdgeVector/.github.git "$actions_root"
+  git -C "$actions_root" checkout --detach "$GITHUB_ACTIONS_SHA"
+fi
+test "$(git -C "$actions_root" rev-parse HEAD)" = "$GITHUB_ACTIONS_SHA"
+
+bash "$actions_root/lastdb_contract/install.sh"
+
+people_path="$RUNNER_TEMP/people-source"
+rm -rf "$people_path"
+python3 "$actions_root/app-dependency/fetch.py" \
+  --app-id people \
+  --path "$people_path" \
+  --manifest lastdb-app.json \
+  --channel next \
+  --api-version 5
+
+test -x "$people_path/src/people"
+test -f "$people_path/client/dev-org.json"
+test -f "$people_path/client/dev_org.py"
+printf 'PEOPLE_SOURCE=%s\n' "$people_path" >> "$GITHUB_ENV"
