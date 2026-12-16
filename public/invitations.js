@@ -16,7 +16,7 @@ function normalizeInvitationInput(input) {
   const scheme = value.match(/^([a-z][a-z0-9+.-]*):/i)?.[1]?.toLowerCase();
   if (!scheme) return value;
   if (scheme !== 'http' && scheme !== 'https') {
-    if (value.startsWith('lastdb-read-v1.') || value.startsWith('people-invite-v1.')) return value;
+    if (value.startsWith('lastdb-read-v2.') || value.startsWith('people-invite-v1.')) return value;
     throw new Error('Invitation links must use http: or https:.');
   }
 
@@ -92,7 +92,7 @@ export function createInvitationPanel(ctx) {
   function readyToJoin() {
     try {
       const invitation = normalizeInvitationInput(joinInput.value);
-      return invitation.startsWith('lastdb-read-v1.') || Boolean(invitation && invitation === inspectedInvitation);
+      return invitation.startsWith('lastdb-read-v2.') || Boolean(invitation && invitation === inspectedInvitation);
     } catch { return false; }
   }
 
@@ -112,8 +112,8 @@ export function createInvitationPanel(ctx) {
     const epoch = ++inspectionEpoch;
     inspectedInvitation = undefined;
     preview.replaceChildren();
-    joinButton.disabled = !invitation.startsWith('lastdb-read-v1.');
-    if (!invitation || invitation.startsWith('lastdb-read-v1.')) return;
+    joinButton.disabled = !invitation.startsWith('lastdb-read-v2.');
+    if (!invitation || invitation.startsWith('lastdb-read-v2.')) return;
     preview.textContent = 'Checking invitation with People…';
     try {
       const detail = await call('/api/invitations/inspect', { invitation });
@@ -304,7 +304,7 @@ export function createInvitationPanel(ctx) {
     inspectionEpoch += 1;
     inspectedInvitation = undefined;
     preview.replaceChildren();
-    try { joinButton.disabled = !normalizeInvitationInput(joinInput.value).startsWith('lastdb-read-v1.'); }
+    try { joinButton.disabled = !normalizeInvitationInput(joinInput.value).startsWith('lastdb-read-v2.'); }
     catch { joinButton.disabled = true; }
     clearTimeout(inspectTimer);
     inspectTimer = setTimeout(() => void inspectInvitation(), 250);

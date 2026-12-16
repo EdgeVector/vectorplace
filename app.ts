@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { AppApiError, connect } from '@lastdb/app-sdk';
+import { AppApiError, connectApp } from '@lastdb/app-sdk';
 import manifest from './lastdb-app.json';
 import {
   buildCardElement,
@@ -223,12 +223,14 @@ if (command === 'roundtrip') {
   });
 
   if (created.status === 'applied') {
-    const db = connect({ appId: APP_ID, socketPath });
+    const db = connectApp({ appId: APP_ID, socketPath });
+    await db.checkVersion();
     const {
       results: [result],
     } = await db.read({
       reads: [
       {
+        kind: 'key',
         schema: ELEMENT_SCHEMA,
         key: { hash: created.element.tile_key, range: created.element.range_key },
         ...(strFlag(flags, 'db')
@@ -262,7 +264,7 @@ if (command === 'serve') {
   await store.init();
   let invitations: VectorPlaceInvitations | undefined;
   try { invitations = new VectorPlaceInvitations(store); }
-  catch { console.warn('People invitations need the current LastDB launcher and People 4.x. Local canvases and older links remain available.'); }
+  catch { console.warn('People invitations need the current LastDB launcher and People 5.x. Local canvases and older links remain available.'); }
   const server = startServerWithFallback(store, { host, port, explicitPort, invitations });
   invitations?.start();
   const info = store.getInfo();

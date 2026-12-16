@@ -1,7 +1,7 @@
 {
   "app_id": "vectorplace",
-  "app_api_version": 5,
-  "version": "0.6.2",
+  "app_api_version": 6,
+  "version": "0.7.0",
   "skills": {
     "vectorplace-edit-canvas": {
       "path": "skills/vectorplace-edit-canvas/SKILL.md",
@@ -36,7 +36,7 @@
     "homepage_url": "https://github.com/EdgeVector/vectorplace"
   },
   "dependencies": {
-    "people": "^4.0.0"
+    "people": "^5.0.0"
   },
   "access": {
     "read": [
@@ -55,54 +55,61 @@
     {
       "name": "Element",
       "purpose_statement": "One bounded vector drawing, stamp, diagram, or label placed on a VectorPlace spatial tile. Primary hash key is the tile coordinate (t:<col>:<row>) and range key orders placements chronologically (<13-digit-created_ms>#<element_id>).",
-      "schema_type": "HashRange",
       "record_keys": {
         "primary": {
           "kind": "hash_range",
-          "range_type": "String"
+          "range_type": "string"
         }
       },
-      "fields": [
-        "element_id",
-        "tile_key",
-        "range_key",
-        "element_kind",
-        "element_title",
-        "bounds_left",
-        "bounds_top",
-        "bounds_width",
-        "bounds_height",
-        "primitives_json",
-        "author_label",
-        "created_ms"
-      ],
-      "field_types": {
-        "element_id": "String",
-        "tile_key": "String",
-        "range_key": "String",
-        "element_kind": "String",
-        "element_title": "String",
-        "bounds_left": "String",
-        "bounds_top": "String",
-        "bounds_width": "String",
-        "bounds_height": "String",
-        "primitives_json": "String",
-        "author_label": "String",
-        "created_ms": "String"
-      },
-      "field_descriptions": {
-        "element_id": "Stable opaque identifier of this vector element.",
-        "tile_key": "Spatial tile coordinate key (t:<col>:<row>); matches the primary hash key.",
-        "range_key": "Chronological range key (<13-digit-created_ms>#<element_id>); matches the primary range key.",
-        "element_kind": "Category of the placed vector element: sketch, stamp, diagram, text, sticky, card, or frame (frames allow bounds_width and bounds_height up to 1600).",
-        "element_title": "Optional short caption or label for the placed vector element.",
-        "bounds_left": "World horizontal origin coordinate of the element bounding box, encoded as a decimal string.",
-        "bounds_top": "World vertical origin coordinate of the element bounding box, encoded as a decimal string.",
-        "bounds_width": "Element bounding box width in world units (at most 512), encoded as a decimal string.",
-        "bounds_height": "Element bounding box height in world units (at most 512), encoded as a decimal string.",
-        "primitives_json": "Sanitized JSON array of vector primitives (path, rect, circle, line, text) relative to the element bounding box, at most 48 KiB.",
-        "author_label": "Optional display label supplied by the author; cryptographic identity is recorded in LastDB created_by.",
-        "created_ms": "Creation timestamp in milliseconds since the Unix epoch, encoded as a decimal string."
+      "fields": {
+        "element_id": {
+          "type": "string",
+          "description": "Stable opaque identifier of this vector element."
+        },
+        "tile_key": {
+          "type": "string",
+          "description": "Spatial tile coordinate key (t:<col>:<row>); matches the primary hash key."
+        },
+        "range_key": {
+          "type": "string",
+          "description": "Chronological range key (<13-digit-created_ms>#<element_id>); matches the primary range key."
+        },
+        "element_kind": {
+          "type": "string",
+          "description": "Category of the placed vector element: sketch, stamp, diagram, text, sticky, card, or frame (frames allow bounds_width and bounds_height up to 1600)."
+        },
+        "element_title": {
+          "type": "string",
+          "description": "Optional short caption or label for the placed vector element."
+        },
+        "bounds_left": {
+          "type": "string",
+          "description": "World horizontal origin coordinate of the element bounding box, encoded as a decimal string."
+        },
+        "bounds_top": {
+          "type": "string",
+          "description": "World vertical origin coordinate of the element bounding box, encoded as a decimal string."
+        },
+        "bounds_width": {
+          "type": "string",
+          "description": "Element bounding box width in world units (at most 512), encoded as a decimal string."
+        },
+        "bounds_height": {
+          "type": "string",
+          "description": "Element bounding box height in world units (at most 512), encoded as a decimal string."
+        },
+        "primitives_json": {
+          "type": "string",
+          "description": "Sanitized JSON array of vector primitives (path, rect, circle, line, text) relative to the element bounding box, at most 48 KiB."
+        },
+        "author_label": {
+          "type": "string",
+          "description": "Optional display label supplied by the author; cryptographic identity is recorded in LastDB created_by."
+        },
+        "created_ms": {
+          "type": "string",
+          "description": "Creation timestamp in milliseconds since the Unix epoch, encoded as a decimal string."
+        }
       }
     }
   ],
@@ -114,7 +121,7 @@
           "install",
           "--frozen-lockfile"
         ],
-        "timeout_s": 300
+        "timeout_ms": 300000
       }
     ],
     "links": [
@@ -129,7 +136,7 @@
           "./bin/vectorplace",
           "--version"
         ],
-        "timeout_s": 10
+        "timeout_ms": 10000
       }
     ]
   }

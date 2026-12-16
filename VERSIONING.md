@@ -12,7 +12,7 @@ A `stable` registry channel is a distribution lane. It does not change the app's
 - **Schema and existing canvas preservation**:
   - `vectorplace/Element` `HashRange` schema identity, tile hash key (`t:<col>:<row>`), chronological range key (`<13-digit-created_ms>#<element_id>`), and existing element fields remain compatible across `0.2.x` upgrades.
 - **LastDB node access**:
-  - Declares app API version 5 and uses `@lastdb/app-sdk` 5.1.2 over `LASTDB_SOCKET_PATH` (else the owner socket in `LASTDB_HOME`) with `read`/`write` access scoped to `vectorplace/Element` and extensions `changes` and `databases`.
+  - Declares app API version 6 and uses `@lastdb/app-sdk` 7.9.0 over `LASTDB_SOCKET_PATH` (else the owner socket in `LASTDB_HOME`) with `read`/`write` access scoped to `vectorplace/Element` and extensions `changes` and `databases`.
 
 VectorPlace 0.5 moves to app API 3 and People `^3.0.0`, People's first app API 3 release. A LastDB node registers only apps that declare its app API version, so 0.5 runs only on a LastDB that speaks app API 3; older nodes keep resolving 0.4.x from their own lists. The canvas schema, its keys and fields, the CLI and HTTP surfaces are unchanged. The share view's grant members now pass through the node's `node_key` spelling; `grantee` keeps the member's node key.
 
@@ -25,3 +25,9 @@ An incompatible public change increments the experimental minor version after co
 ## 0.6.0
 
 This release requires LastDB app API 5. Nodes on earlier app APIs must use the previous compatible release. Required app versions are `people ^4.0.0`.
+
+## 0.7.0
+
+This version requires LastDB App API 6 and pins SDK 7.9.0. The registry must resolve People `^5.0.0` before activation.
+Keep the previous releases available to older nodes. Preserve existing
+record keys, field types and data when qualifying an upgrade.

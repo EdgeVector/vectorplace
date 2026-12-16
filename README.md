@@ -49,11 +49,10 @@ reloads or closes. Both sides retain their operation handles, so reopening the
 sharing panel resumes progress. The recipient sees waiting, downloading and ready
 separately. **Copy again** copies the same prepared invitation.
 
-Use LastDB 0.23.97 or newer for the installed invitation flow. LastDB 0.23.96
-exposes the mailbox interface, but its managed installer rejects mailbox-enabled
-apps. People 4.0.0 or newer in the 4.x series is an installed app dependency. **Create only** still makes
-a local canvas. Older read links and manual grants remain under **Advanced access
-and older links** for existing installations.
+Use a LastDB release serving App API 6 and People 5.x. **Create only** makes
+a local canvas. The advanced join flow accepts `lastdb-read-v2.` links.
+Ask the owner for a fresh link if you have an earlier one. Older installations
+use their matching VectorPlace and People releases.
 
 ## Live Local Status Example
 
