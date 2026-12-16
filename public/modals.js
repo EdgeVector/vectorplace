@@ -492,9 +492,9 @@ export function createModals(ctx) {
       }
       for (const m of grants.members ?? []) {
         if (!m) continue;
-        const grantee = m.grantee || m.user_hash || m.member || m.key || 'collaborator';
+        const grantee = m.signer || m.grantee || m.user_hash || m.member || m.key || 'collaborator';
         const role = m.role || m.access || 'read';
-        const exp = m.expires_at_ms || m.expires_at || null;
+        const exp = m.until_ms || m.expires_at_ms || m.expires_at || null;
         rows.push({ grantee, role, exp });
       }
 
@@ -634,7 +634,7 @@ export function createModals(ctx) {
     showCanvasError('');
     canvasJoinBtn.disabled = true;
     try {
-      if (!link.startsWith('lastdb-read-v1')) {
+      if (!link.startsWith('lastdb-read-v2.')) {
         await invitations.join(link, name);
         canvasJoinLinkInput.value = '';
         canvasJoinNameInput.value = '';

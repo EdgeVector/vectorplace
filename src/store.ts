@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   AppApiError,
-  connect,
+  connectApp,
+  resolveSocketPath,
   TransportError,
   type ChangesReply,
   type ChangesRequest,
@@ -13,7 +14,7 @@ import {
   type DatabasesGrantsReply,
   type DatabasesListItem,
   type DatabasesMay,
-  type LastDbClient,
+  type AppClient,
   type ReadItem,
   type ReadResult,
   type WriteCreate,
@@ -241,7 +242,7 @@ function defaultMay(): DatabasesMay {
     cleanup: false,
     grant: false,
     propose: false,
-    read: true,
+    read: false,
     snapshot: false,
     write: false,
   };
@@ -269,13 +270,12 @@ function isRetryable(err: unknown): err is AppApiError {
 }
 
 export class VectorPlaceStore {
-  private db!: LastDbClient;
+  private db!: AppClient;
   private socketPath: string;
   private databaseSelector?: string;
   private databaseId = '';
   private databaseName = 'personal';
   private userHash = '';
-  private nodeKey = '';
   private role: NodeRole = 'unknown';
   private may: DatabasesMay = defaultMay();
   private nodeLabel: string;
@@ -324,8 +324,9 @@ export class VectorPlaceStore {
 
     // The socket: the explicit path, else LASTDB_SOCKET_PATH, else the owner socket in LASTDB_HOME
     // (the SDK resolves the last two).
-    this.db = connect({ appId: APP_ID, ...(this.socketPath ? { socketPath: this.socketPath } : {}) });
+    this.db = connectApp({ appId: APP_ID, socketPath: this.socketPath || resolveSocketPath() });
     this.socketPath = this.db.socketPath;
+    this.userHash = (await this.db.checkVersion()).signer;
 
     await this.refreshDatabaseMeta();
     await this.ensureSchemaIfOwner();
@@ -382,7 +383,7 @@ export class VectorPlaceStore {
       version: manifest.version,
       database_id: this.databaseId || this.databaseSelector || 'personal',
       database_name: this.databaseName,
-      user_hash: this.nodeKey || this.userHash,
+      user_hash: this.userHash,
       role: this.role,
       may: this.may,
       node_label: this.nodeLabel || this.defaultLabelForRole(),
@@ -463,7 +464,6 @@ export class VectorPlaceStore {
     const previousMay = JSON.stringify(this.may);
     try {
       const reply = await this.db.databasesListAction({ action: 'list' });
-      this.userHash = reply.user_hash ?? '';
       const dbs = reply.databases ?? [];
 
       let matched: DatabasesListItem | undefined;
@@ -518,19 +518,7 @@ export class VectorPlaceStore {
   }
 
   private async declareCanvasSchema(database?: string): Promise<void> {
-    const schemaDef = manifest.schemas[0];
-    const declarePayload: DatabasesSchema = {
-      name: schemaDef.name,
-      descriptive_name: schemaDef.name,
-      purpose_statement: schemaDef.purpose_statement,
-      schema_type: schemaDef.schema_type as DatabasesSchema['schema_type'],
-      record_keys: schemaDef.record_keys as DatabasesSchema['record_keys'],
-      fields: schemaDef.fields,
-      field_types: schemaDef.field_types as DatabasesSchema['field_types'],
-      field_descriptions: schemaDef.field_descriptions,
-      field_classifications: {},
-      field_versions: Object.fromEntries(schemaDef.fields.map((name) => [name, 1])),
-    };
+    const declarePayload = manifest.schemas[0] as DatabasesSchema;
 
     await this.db.databasesDeclareSchemaAction({
       action: 'declare_schema',
@@ -589,7 +577,7 @@ export class VectorPlaceStore {
       while (true) {
         const readItem: ReadItem = {
           schema: ELEMENT_SCHEMA,
-          keys_only: true,
+          kind: 'key_list',
           limit: 1000,
           ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
           ...(cursor ? { cursor } : {}),
@@ -597,8 +585,8 @@ export class VectorPlaceStore {
         const {
           results: [page],
         } = await this.db.read({ reads: [readItem] });
-        if (!page) break;
-        if ('error' in page) {
+        if (!page) throw new Error('Incomplete schema key list.');
+        if (page.kind === 'error') {
           if (isSchemaAbsent(page)) {
             this.connectionState = 'waiting_schema';
             this.lastError = page.error.message;
@@ -606,16 +594,15 @@ export class VectorPlaceStore {
           }
           throw new Error(`${page.error.code}: ${page.error.message}`);
         }
-        if ('keys' in page) {
+        if (page.kind === 'keys') {
           for (const k of page.keys) {
-            if (k.hash && k.range) {
-              keys.push({ hash: k.hash, range: k.range });
-            }
+            if (!k.hash || !k.range) throw new Error('Invalid canvas primary key.');
+            keys.push({ hash: k.hash, range: k.range });
           }
           if (!page.next_cursor) break;
           cursor = page.next_cursor;
         } else {
-          break;
+          throw new Error('Unexpected schema key list result.');
         }
       }
 
@@ -659,17 +646,19 @@ export class VectorPlaceStore {
     const results: CanvasElement[] = [];
 
     const reads: ReadItem[] = keys.map((k) => ({
+      kind: 'key',
       schema: ELEMENT_SCHEMA,
       key: { hash: k.hash, range: k.range },
       ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
     }));
     const { results: reply } = await this.db.read({ reads });
+    if (reply.length !== reads.length) throw new Error('Incomplete key read.');
     for (const item of reply) {
-      if (item && 'records' in item) {
-        for (const rec of item.records) {
-          const parsed = parseElementRecord(rec);
-          if (parsed) results.push(parsed);
-        }
+      if (item.kind === 'error') throw new Error(`${item.error.code}: ${item.error.message}`);
+      if (item.kind !== 'records') throw new Error('Unexpected key read result.');
+      for (const rec of item.records) {
+        const parsed = parseElementRecord(rec);
+        if (parsed) results.push(parsed);
       }
     }
     return results;
@@ -680,24 +669,33 @@ export class VectorPlaceStore {
     if (unique.length === 0) return [];
     const out: CanvasElement[] = [];
 
-    const batch: ReadItem[] = unique.map((hash) => ({
-      schema: ELEMENT_SCHEMA,
-      range: { hash },
-      limit: 1000,
-      ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
-    }));
-    const { results: reply } = await this.db.read({ reads: batch });
-    for (const page of reply) {
-      if (page && 'records' in page) {
+    // Range cursors are scoped to one tile hash. Keep every page before
+    // reporting a tile as loaded.
+    let pending = unique.map((hash) => ({ hash, cursor: undefined as string | undefined }));
+    while (pending.length > 0) {
+      const batch: ReadItem[] = pending.map(({ hash, cursor }) => ({
+        kind: 'range',
+        schema: ELEMENT_SCHEMA,
+        range: { kind: 'all', hash },
+        limit: 1000,
+        ...(cursor ? { cursor } : {}),
+        ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
+      }));
+      const { results } = await this.db.read({ reads: batch });
+      if (results.length !== pending.length) throw new Error('Incomplete tile read.');
+      const next: typeof pending = [];
+      for (const [index, page] of results.entries()) {
+        if (page.kind === 'error') throw new Error(`${page.error.code}: ${page.error.message}`);
+        if (page.kind !== 'records') throw new Error('Unexpected tile read result.');
         for (const rec of page.records) {
           const parsed = parseElementRecord(rec);
-          if (parsed) {
-            this.indexPut(parsed);
-            out.push(parsed);
-          }
+          if (parsed) out.push(parsed);
         }
+        if (page.next_cursor) next.push({ hash: pending[index]!.hash, cursor: page.next_cursor });
       }
+      pending = next;
     }
+    for (const element of out) this.indexPut(element);
     out.sort((a, b) => a.created_ms - b.created_ms || a.range_key.localeCompare(b.range_key));
     return out;
   }
@@ -757,13 +755,13 @@ export class VectorPlaceStore {
     const idempotencyKey = randomUUID();
     const writeRes = await this.db.write(
       {
+        ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
         mutations: [
           {
             schema: ELEMENT_SCHEMA,
             op: 'create',
             key: { hash: tile_key, range: range_key },
             record,
-            ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
           },
         ],
       },
@@ -780,6 +778,7 @@ export class VectorPlaceStore {
         } = await this.db.read({
           reads: [
             {
+              kind: 'key',
               schema: ELEMENT_SCHEMA,
               key: { hash: tile_key, range: range_key },
               ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
@@ -788,9 +787,6 @@ export class VectorPlaceStore {
         });
         if (readBack && 'records' in readBack && readBack.records[0]) {
           element = parseElementRecord(readBack.records[0]);
-          if (element?.created_by) {
-            this.nodeKey = element.created_by;
-          }
         }
       } catch {
         // Fallback to local construct below.
@@ -811,8 +807,8 @@ export class VectorPlaceStore {
           author_label,
           created_ms,
           revision,
-          created_by: this.nodeKey || this.userHash,
-          updated_by: this.nodeKey || this.userHash,
+          created_by: this.userHash,
+          updated_by: this.userHash,
           byte_size,
         };
       }
@@ -848,7 +844,7 @@ export class VectorPlaceStore {
 
     const proposal: PendingProposal = {
       mutation_id: writeRes.mutation_id,
-      submission_sequence: writeRes.submission_sequence,
+      submission_sequence: writeRes.submission_seq,
       created_at_ms: Date.now(),
       status: 'pending',
       action: 'create',
@@ -862,7 +858,7 @@ export class VectorPlaceStore {
       status: 'pending',
       element: optimistic,
       mutation_id: writeRes.mutation_id,
-      submission_sequence: writeRes.submission_sequence,
+      submission_sequence: writeRes.submission_seq,
     };
   }
 
@@ -872,20 +868,17 @@ export class VectorPlaceStore {
     } = await this.db.read({
       reads: [
         {
+          kind: 'key',
           schema: ELEMENT_SCHEMA,
           key: { hash: tileKey, range: rangeKey },
           ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
         },
       ],
     });
-    if (page && 'records' in page && page.records[0]) {
-      const parsed = parseElementRecord(page.records[0]);
-      if (parsed?.created_by) {
-        this.nodeKey = parsed.created_by;
-      }
-      return parsed;
-    }
-    return null;
+    if (!page) throw new Error('Incomplete element read.');
+    if (page.kind === 'error') throw new Error(`${page.error.code}: ${page.error.message}`);
+    if (page.kind !== 'records') throw new Error('Unexpected element read result.');
+    return page.records[0] ? parseElementRecord(page.records[0]) : null;
   }
 
   private async refreshOnConflict(tileKey: string, rangeKey: string, err: AppApiError): Promise<void> {
@@ -939,7 +932,7 @@ export class VectorPlaceStore {
     const key =
       typeof rawReply.key === 'string' && rawReply.key.trim().length > 0
         ? rawReply.key.trim()
-        : this.nodeKey || this.userHash;
+        : this.userHash;
     return {
       ...patch,
       add_reply: {
@@ -1102,20 +1095,18 @@ export class VectorPlaceStore {
           op: 'delete',
           key: { hash: existing.tile_key, range: existing.range_key },
           revision: existing.revision,
-          ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
         },
         {
           schema: ELEMENT_SCHEMA,
           op: 'create',
           key: { hash: newTile, range: existing.range_key },
           record: nextRecord,
-          ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
         },
       ];
 
       let writeRes;
       try {
-        writeRes = await this.db.write({ mutations }, { idempotencyKey: randomUUID() });
+        writeRes = await this.db.write({ ...(this.databaseSelector ? { database: this.databaseSelector } : {}), mutations }, { idempotencyKey: randomUUID() });
       } catch (err) {
         if (err instanceof AppApiError && err.code === 'conflict') {
           await this.refreshOnConflict(existing.tile_key, existing.range_key, err);
@@ -1146,8 +1137,8 @@ export class VectorPlaceStore {
           author_label: existing.author_label,
           created_ms: existing.created_ms,
           revision,
-          created_by: this.nodeKey || this.userHash || existing.created_by,
-          updated_by: this.nodeKey || this.userHash || existing.updated_by,
+          created_by: this.userHash || existing.created_by,
+          updated_by: this.userHash || existing.updated_by,
           byte_size,
         };
       }
@@ -1186,6 +1177,7 @@ export class VectorPlaceStore {
     try {
       writeRes = await this.db.write(
         {
+          ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
           mutations: [
             {
               schema: ELEMENT_SCHEMA,
@@ -1193,7 +1185,6 @@ export class VectorPlaceStore {
               key: { hash: existing.tile_key, range: existing.range_key },
               revision: existing.revision,
               record: nextRecord,
-              ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
             },
           ],
         },
@@ -1231,7 +1222,7 @@ export class VectorPlaceStore {
           created_ms: existing.created_ms,
           revision: writeRes.revisions[0] ?? existing.revision,
           created_by: existing.created_by,
-          updated_by: this.nodeKey || this.userHash || existing.updated_by,
+          updated_by: this.userHash || existing.updated_by,
           byte_size,
         };
       }
@@ -1267,7 +1258,7 @@ export class VectorPlaceStore {
 
     const proposal: PendingProposal = {
       mutation_id: writeRes.mutation_id,
-      submission_sequence: writeRes.submission_sequence,
+      submission_sequence: writeRes.submission_seq,
       created_at_ms: Date.now(),
       status: 'pending',
       action: 'replace',
@@ -1281,7 +1272,7 @@ export class VectorPlaceStore {
       status: 'pending',
       element: optimistic,
       mutation_id: writeRes.mutation_id,
-      submission_sequence: writeRes.submission_sequence,
+      submission_sequence: writeRes.submission_seq,
     };
   }
 
@@ -1350,10 +1341,9 @@ export class VectorPlaceStore {
         op: 'create',
         key: { hash: p.tile_key, range: p.range_key },
         record: p.record,
-        ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
       }));
 
-      const writeRes = await this.db.write({ mutations }, { idempotencyKey: randomUUID() });
+      const writeRes = await this.db.write({ ...(this.databaseSelector ? { database: this.databaseSelector } : {}), mutations }, { idempotencyKey: randomUUID() });
 
       if (writeRes.status === 'applied') {
         const readBackMap = new Map<string, CanvasElement>();
@@ -1363,8 +1353,6 @@ export class VectorPlaceStore {
           );
           for (const el of fetched) {
             readBackMap.set(keyComposite(el.tile_key, el.range_key), el);
-            const selfKey = el.created_by || el.updated_by;
-            if (selfKey) this.nodeKey = selfKey;
           }
         } catch {
           // Fall back to local constructs below.
@@ -1387,8 +1375,8 @@ export class VectorPlaceStore {
             author_label: p.author_label,
             created_ms: p.created_ms,
             revision: writeRes.revisions[j] ?? '',
-            created_by: this.nodeKey || this.userHash,
-            updated_by: this.nodeKey || this.userHash,
+            created_by: this.userHash,
+            updated_by: this.userHash,
             byte_size: Buffer.byteLength(JSON.stringify(p.record), 'utf8'),
           };
           this.indexPut(element);
@@ -1416,7 +1404,7 @@ export class VectorPlaceStore {
         };
         const proposal: PendingProposal = {
           mutation_id: writeRes.mutation_id,
-          submission_sequence: writeRes.submission_sequence,
+          submission_sequence: writeRes.submission_seq,
           created_at_ms: Date.now(),
           status: 'pending',
           action: 'create',
@@ -1606,14 +1594,12 @@ export class VectorPlaceStore {
               op: 'delete',
               key: { hash: existing.tile_key, range: existing.range_key },
               revision: existing.revision,
-              ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
             },
             {
               schema: ELEMENT_SCHEMA,
               op: 'create',
               key: { hash: newTile, range: existing.range_key },
               record: nextRecord,
-              ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
             },
           ]
         : [
@@ -1623,7 +1609,6 @@ export class VectorPlaceStore {
               key: { hash: existing.tile_key, range: existing.range_key },
               revision: existing.revision,
               record: nextRecord,
-              ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
             },
           ];
 
@@ -1642,7 +1627,7 @@ export class VectorPlaceStore {
       return { status: 'refused', updated, pending, moved, errors };
     }
 
-    // Pack into atomic /app/write chunks of at most 64 mutations without splitting any cross-tile move.
+    // Pack into atomic /app/v6/write chunks of at most 64 mutations without splitting any cross-tile move.
     const MAX_MUTATIONS_PER_BATCH = 64;
     const chunks: PreparedBatchUpdate[][] = [];
     let currentChunk: PreparedBatchUpdate[] = [];
@@ -1674,7 +1659,7 @@ export class VectorPlaceStore {
 
       let writeRes;
       try {
-        writeRes = await this.db.write({ mutations: chunkMutations }, { idempotencyKey: randomUUID() });
+        writeRes = await this.db.write({ ...(this.databaseSelector ? { database: this.databaseSelector } : {}), mutations: chunkMutations }, { idempotencyKey: randomUUID() });
       } catch (err) {
         if (err instanceof AppApiError && err.code === 'conflict') {
           if (err.error.index !== undefined) {
@@ -1733,7 +1718,6 @@ export class VectorPlaceStore {
           );
           for (const el of fetched) {
             readBackMap.set(keyComposite(el.tile_key, el.range_key), el);
-            if (el.updated_by) this.nodeKey = el.updated_by;
           }
         } catch {
           // Fall back to local constructs below.
@@ -1757,9 +1741,9 @@ export class VectorPlaceStore {
             created_ms: item.existing.created_ms,
             revision: writeRes.revisions[revIdx] ?? item.existing.revision,
             created_by: item.isCrossTile
-              ? this.nodeKey || this.userHash || item.existing.created_by
+              ? this.userHash || item.existing.created_by
               : item.existing.created_by,
-            updated_by: this.nodeKey || this.userHash || item.existing.updated_by,
+            updated_by: this.userHash || item.existing.updated_by,
             byte_size: Buffer.byteLength(JSON.stringify(item.nextRecord), 'utf8'),
           };
 
@@ -1802,7 +1786,7 @@ export class VectorPlaceStore {
         };
         const proposal: PendingProposal = {
           mutation_id: writeRes.mutation_id,
-          submission_sequence: writeRes.submission_sequence,
+          submission_sequence: writeRes.submission_seq,
           created_at_ms: Date.now(),
           status: 'pending',
           action: 'replace',
@@ -1812,7 +1796,7 @@ export class VectorPlaceStore {
         this.emit({ type: 'proposal', proposal });
         pending.push({
           mutation_id: writeRes.mutation_id,
-          submission_sequence: writeRes.submission_sequence,
+          submission_sequence: writeRes.submission_seq,
           element: optimistic,
         });
       }
@@ -1837,7 +1821,6 @@ export class VectorPlaceStore {
 
   async listCanvases(): Promise<CanvasListResult> {
     const reply = await this.db.databasesListAction({ action: 'list' });
-    this.userHash = reply.user_hash ?? this.userHash;
     const canvases: CanvasSummary[] = (reply.databases ?? []).map((item) => {
       const isDefault = Boolean(item.default);
       const id = String(item.id ?? (isDefault ? 'personal' : ''));
@@ -1852,7 +1835,7 @@ export class VectorPlaceStore {
     });
     return {
       active_id: this.databaseId || this.databaseSelector || 'personal',
-      user_hash: reply.user_hash ?? this.userHash,
+      user_hash: this.userHash,
       canvases,
     };
   }
@@ -1963,6 +1946,7 @@ export class VectorPlaceStore {
     const reply = await this.db.databasesAcceptAction({
       action: 'accept',
       link: cleanLink,
+      ...(cleanName ? { name: cleanName } : {}),
     });
     const acceptedId = String(reply.database.id ?? cleanName ?? '');
     if (!acceptedId) {
@@ -2012,7 +1996,7 @@ export class VectorPlaceStore {
       });
       members = (grantsReply.members ?? []).map((m) => ({
         ...m,
-        grantee: m.node_key,
+        grantee: m.signer,
         expires_at_ms: m.until_ms,
       }));
       grants = {
@@ -2086,6 +2070,7 @@ export class VectorPlaceStore {
       } = await this.db.read({
         reads: [
           {
+            kind: 'key',
             schema: ELEMENT_SCHEMA,
             key: { hash: tileKey, range: rangeKey },
             ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
@@ -2106,13 +2091,13 @@ export class VectorPlaceStore {
     try {
       writeRes = await this.db.write(
         {
+          ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
           mutations: [
             {
               schema: ELEMENT_SCHEMA,
               op: 'delete',
               key: { hash: tileKey, range: rangeKey },
               revision,
-              ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
             },
           ],
         },
@@ -2140,7 +2125,7 @@ export class VectorPlaceStore {
     if (existing) {
       const proposal: PendingProposal = {
         mutation_id: writeRes.mutation_id,
-        submission_sequence: writeRes.submission_sequence,
+        submission_sequence: writeRes.submission_seq,
         created_at_ms: Date.now(),
         status: 'pending',
         action: 'delete',
@@ -2278,12 +2263,11 @@ export class VectorPlaceStore {
         op: 'delete',
         key: { hash: item.tile_key, range: item.range_key },
         revision: item.revision,
-        ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
       }));
 
       let writeRes;
       try {
-        writeRes = await this.db.write({ mutations }, { idempotencyKey: randomUUID() });
+        writeRes = await this.db.write({ ...(this.databaseSelector ? { database: this.databaseSelector } : {}), mutations }, { idempotencyKey: randomUUID() });
       } catch (err) {
         if (err instanceof AppApiError && err.code === 'conflict') {
           if (err.error.index !== undefined && slice[err.error.index]) {
@@ -2323,7 +2307,7 @@ export class VectorPlaceStore {
         const first = slice[0]!;
         const proposal: PendingProposal = {
           mutation_id: writeRes.mutation_id,
-          submission_sequence: writeRes.submission_sequence,
+          submission_sequence: writeRes.submission_seq,
           created_at_ms: Date.now(),
           status: 'pending',
           action: 'delete',
@@ -2378,7 +2362,7 @@ export class VectorPlaceStore {
         if (ok) {
           const all = await this.rebuildIndex();
           if (epoch !== this.switchEpoch) return { upserted: [], deleted: [], reset: false };
-          if (this.connectionState === 'ready') {
+          if (this.getInfo().connection_state === 'ready') {
             this.emit({ type: 'reset', elements: all, head: this.changesCursor });
             this.emit({ type: 'status', info: this.getInfo() });
             return { upserted: all, deleted: [], reset: true };
