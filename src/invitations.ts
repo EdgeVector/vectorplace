@@ -2,12 +2,11 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { AppApiError, TransportError } from '@lastdb/app-sdk';
-import { PeopleError, peopleClient } from '@lastdb/people-client';
+import { installedPeople, type PeopleStatus } from './people-client.ts';
 import { writePrivateJson } from './local-state.ts';
 import type { VectorPlaceStore } from './store.ts';
 
 type Role = 'read' | 'submit' | 'write';
-type PeopleStatus = Awaited<ReturnType<ReturnType<typeof peopleClient>['getInviteStatus']>>;
 type Intent = {
   requestId: string;
   direction: 'create' | 'join';
@@ -30,6 +29,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 /** VectorPlace remembers operation handles; People owns every invitation and grant. */
 export class VectorPlaceInvitations {
   private readonly client;
+  private readonly PeopleError;
   private readonly directory: string;
   private readonly running = new Map<string, Promise<unknown>>();
   private readonly failures = new Map<string, string>();
@@ -43,7 +43,9 @@ export class VectorPlaceInvitations {
     const nodeScope = createHash('sha256').update(paths.home).digest('hex').slice(0, 24);
     this.directory = join(paths.appData, 'invitation-handles', nodeScope);
     mkdirSync(this.directory, { recursive: true, mode: 0o700 });
-    this.client = peopleClient({ dataDir: paths.home });
+    const release = installedPeople(paths.home);
+    this.client = release.client;
+    this.PeopleError = release.PeopleError;
   }
 
   start(): void {
@@ -133,13 +135,13 @@ export class VectorPlaceInvitations {
         requestId: intent.requestId, role: intent.role ?? 'submit', appId: 'vectorplace',
       });
     })().catch((error) => {
-      this.failures.set(intent.requestId, error instanceof PeopleError ? error.message :
+      this.failures.set(intent.requestId, error instanceof this.PeopleError ? error.message :
         'Invitation preparation needs attention in People. Retry to resume this request.');
       this.diagnostics.set(intent.requestId, {
         phase: 'preparing', action,
         httpStatus: error instanceof AppApiError ? error.status : 0,
         reason: error instanceof AppApiError ? error.code :
-          error instanceof TransportError ? 'native_transport' : error instanceof PeopleError ? 'people_command' :
+          error instanceof TransportError ? 'native_transport' : error instanceof this.PeopleError ? 'people_command' :
           error instanceof TypeError ? 'type_error' : 'local_state_error',
       });
     }).finally(() => { this.running.delete(intent.requestId); });
