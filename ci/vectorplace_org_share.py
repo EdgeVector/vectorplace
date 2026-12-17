@@ -254,6 +254,9 @@ def share(session, people_source, version, scratch):
     status = session.dev_json("up", "--preset", "org", "--people-source", str(people_source))
     relay, database = require_local_session(status)
     report(f"Org session up on `lastdb dev-relay` {relay}; Org database `{database}`.")
+    circles = session.dev("exec", "--as-app", "people", "owner", "--", "bun",
+                          str(ROOT / "ci/people-client.ts"), str(people_source))
+    report(circles.stdout.strip())
 
     for node in ROLES:
         session.dev("install", node, str(ROOT))

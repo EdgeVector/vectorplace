@@ -31,3 +31,10 @@ This release requires LastDB app API 5. Nodes on earlier app APIs must use the p
 This version requires LastDB App API 6 and pins SDK 7.9.0. The registry must resolve People `^5.0.0` before activation.
 Keep the previous releases available to older nodes. Preserve existing
 record keys, field types and data when qualifying an upgrade.
+
+## 0.7.1
+
+Invitations use the client and command shipped together in the installed
+People release. The Registry resolves the same `^5.0.0` range for app API 6.
+The product gate uses the next Registry with nightly LastDB and the stable
+Registry with stable LastDB. Canvas data and command interfaces are unchanged.

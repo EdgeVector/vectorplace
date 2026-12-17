@@ -13,7 +13,7 @@ for attempt in 1 2 3; do
   test "$attempt" -lt 3 || exit 1
 done
 
-# Pin matches EdgeVector/.github in CI workflows (may not be on main yet).
+# Pinned app-dependency helper with support for the App API 6 registry.
 GITHUB_ACTIONS_SHA=184ba48255da2cb6bd9276a2eb0467eee38ecda6
 actions_root="$RUNNER_TEMP/ev-github"
 rm -rf "$actions_root"
@@ -32,23 +32,21 @@ export PATH="$contract_venv/bin:$PATH"
 
 people_path="$RUNNER_TEMP/people-source"
 rm -rf "$people_path"
+case "$LASTDB_CHANNEL" in
+  nightly) registry_channel=next ;;
+  stable) registry_channel=stable ;;
+  *) echo "Unknown LastDB channel: $LASTDB_CHANNEL" >&2; exit 1 ;;
+esac
 "$py" "$actions_root/app-dependency/fetch.py" \
   --app-id people \
   --path "$people_path" \
   --manifest lastdb-app.json \
-  --channel next \
+  --channel "$registry_channel" \
   --api-version "$(jq -er '.app_api_version' lastdb-app.json)"
 
 test -f "$people_path/client/dev-org.json"
 test -f "$people_path/client/dev_org.py"
-# People 5.x installs as the Rust CLI at dist/people; registry tarball is source.
-if [ -f "$people_path/scripts/registry-prepare.sh" ]; then
-  (cd "$people_path" && bash scripts/registry-prepare.sh)
-  test -x "$people_path/dist/people"
-elif [ -x "$people_path/src/people" ]; then
-  :
-else
-  echo "gates_prepare: People checkout has neither dist/people nor src/people" >&2
-  exit 1
-fi
+# Build the CLI beside its client in this one verified release.
+(cd "$people_path" && bash scripts/registry-prepare.sh)
+test -x "$people_path/dist/people"
 printf 'PEOPLE_SOURCE=%s\n' "$people_path" >> "$GITHUB_ENV"

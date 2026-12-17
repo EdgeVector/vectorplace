@@ -50,7 +50,7 @@ jobs:
       - name: Check app versioning
         run: python3 scripts/check-app-versioning.py
       - name: Bundle TypeScript sources
-        run: bun build --target=bun --outdir "${RUNNER_TEMP}/vp-ci-check" app.ts src/store.ts src/server.ts
+        run: bun build --target=bun --outdir "${RUNNER_TEMP}/vp-ci-check" app.ts src/store.ts src/server.ts ci/people-client.ts
       - name: Check frontend ES modules syntax
         run: bun build --outdir "${RUNNER_TEMP}/vp-ci-web" public/app.js
       - name: Probe launcher command
