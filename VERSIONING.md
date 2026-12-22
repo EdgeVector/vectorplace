@@ -38,3 +38,10 @@ Invitations use the client and command shipped together in the installed
 People release. The Registry resolves the same `^5.0.0` range for app API 6.
 The product gate uses the next Registry with nightly LastDB and the stable
 Registry with stable LastDB. Canvas data and command interfaces are unchanged.
+
+## 0.7.2
+
+Single edits, batch changes and tile moves retain unrecognized element
+fields. Title and position changes preserve the stored drawing JSON.
+The client refreshes on either revision conflict code and reports the
+failed edit to the caller. The schema and UI payloads stay unchanged.

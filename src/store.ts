@@ -15,6 +15,8 @@ import {
   type DatabasesListItem,
   type DatabasesMay,
   type AppClient,
+  type FieldValues,
+  type Record as LastDbRecord,
   type ReadItem,
   type ReadResult,
   type WriteCreate,
@@ -29,7 +31,7 @@ import {
   buildElementRecord,
   ELEMENT_SCHEMA,
   makeRangeKey,
-  parseElementRecord,
+  parseElementRecord as projectElement,
   tileKeyFromWorld,
   validateNewElement,
   type CanvasElement,
@@ -234,6 +236,39 @@ export interface StoreOptions {
 
 function keyComposite(tileKey: string, rangeKey: string): string {
   return `${tileKey}\u0000${rangeKey}`;
+}
+
+// The UI gets only sanitized CanvasElement values. Keep the corresponding
+// complete records off the JSON surface and release them with the cache entries.
+const elementRecords = new WeakMap<CanvasElement, FieldValues>();
+
+function parseElementRecord(row: LastDbRecord): CanvasElement | null {
+  const element = projectElement(row);
+  if (element) elementRecords.set(element, row.record);
+  return element;
+}
+
+function editedRecord(
+  existing: CanvasElement,
+  valid: ReturnType<typeof validateNewElement>,
+  tile: string,
+  primitivesChanged: boolean,
+): FieldValues {
+  const original = elementRecords.get(existing);
+  if (!original || !existing.revision) throw new Error('Reload the element before editing it.');
+  const record = { ...original };
+  if (tile !== existing.tile_key) record.tile_key = tile;
+  if (valid.element_title !== existing.element_title) record.element_title = valid.element_title;
+  for (const field of ['bounds_left', 'bounds_top', 'bounds_width', 'bounds_height'] as const) {
+    if (valid[field] !== existing[field]) record[field] = String(valid[field]);
+  }
+  // A move or title edit must not re-encode newer, unrecognized drawing data.
+  if (primitivesChanged) record.primitives_json = valid.primitives_json;
+  return record;
+}
+
+function isWriteConflict(err: unknown): err is AppApiError {
+  return err instanceof AppApiError && (err.code === 'conflict' || err.code === 'cas_conflict');
 }
 
 function defaultMay(): DatabasesMay {
@@ -811,6 +846,7 @@ export class VectorPlaceStore {
           updated_by: this.userHash,
           byte_size,
         };
+        elementRecords.set(element, record);
       }
       this.indexPut(element);
       this.emit({
@@ -946,6 +982,7 @@ export class VectorPlaceStore {
   private prepareElementUpdate(existing: CanvasElement, input: UpdateElementInput): {
     valid: ReturnType<typeof validateNewElement>;
     newTile: string;
+    primitivesChanged: boolean;
   } {
     let nextPrimitives = input.primitives ?? existing.primitives;
     let nextTitle = input.element_title ?? existing.element_title;
@@ -1001,7 +1038,7 @@ export class VectorPlaceStore {
     });
 
     const newTile = tileKeyFromWorld(valid.bounds_left, valid.bounds_top);
-    return { valid, newTile };
+    return { valid, newTile, primitivesChanged: nextPrimitives !== existing.primitives };
   }
 
   private toBatchError(
@@ -1069,25 +1106,12 @@ export class VectorPlaceStore {
       throw new Error(`Element not found on this node (${tileKey} / ${rangeKey}).`);
     }
 
-    const { valid, newTile } = this.prepareElementUpdate(existing, input);
+    const { valid, newTile, primitivesChanged } = this.prepareElementUpdate(existing, input);
     const shouldCrossTileMove =
       newTile !== existing.tile_key && this.may.write && this.role !== 'submit';
 
     if (shouldCrossTileMove) {
-      const nextRecord = buildElementRecord({
-        element_id: existing.element_id,
-        tile_key: newTile,
-        range_key: existing.range_key,
-        element_kind: valid.element_kind,
-        element_title: valid.element_title,
-        bounds_left: valid.bounds_left,
-        bounds_top: valid.bounds_top,
-        bounds_width: valid.bounds_width,
-        bounds_height: valid.bounds_height,
-        primitives_json: valid.primitives_json,
-        author_label: existing.author_label,
-        created_ms: existing.created_ms,
-      });
+      const nextRecord = editedRecord(existing, valid, newTile, primitivesChanged);
 
       const mutations: WriteItem[] = [
         {
@@ -1108,7 +1132,7 @@ export class VectorPlaceStore {
       try {
         writeRes = await this.db.write({ ...(this.databaseSelector ? { database: this.databaseSelector } : {}), mutations }, { idempotencyKey: randomUUID() });
       } catch (err) {
-        if (err instanceof AppApiError && err.code === 'conflict') {
+        if (isWriteConflict(err)) {
           await this.refreshOnConflict(existing.tile_key, existing.range_key, err);
         }
         throw err;
@@ -1141,6 +1165,7 @@ export class VectorPlaceStore {
           updated_by: this.userHash || existing.updated_by,
           byte_size,
         };
+        elementRecords.set(newElement, nextRecord);
       }
 
       this.indexDelete(existing.tile_key, existing.range_key);
@@ -1158,20 +1183,7 @@ export class VectorPlaceStore {
     }
 
     // Same-tile replace OR submitter proposal (proposals allow 1 mutation per request).
-    const nextRecord = buildElementRecord({
-      element_id: existing.element_id,
-      tile_key: existing.tile_key,
-      range_key: existing.range_key,
-      element_kind: valid.element_kind,
-      element_title: valid.element_title,
-      bounds_left: valid.bounds_left,
-      bounds_top: valid.bounds_top,
-      bounds_width: valid.bounds_width,
-      bounds_height: valid.bounds_height,
-      primitives_json: valid.primitives_json,
-      author_label: existing.author_label,
-      created_ms: existing.created_ms,
-    });
+    const nextRecord = editedRecord(existing, valid, existing.tile_key, primitivesChanged);
 
     let writeRes;
     try {
@@ -1191,7 +1203,7 @@ export class VectorPlaceStore {
         { idempotencyKey: randomUUID() },
       );
     } catch (err) {
-      if (err instanceof AppApiError && err.code === 'conflict') {
+      if (isWriteConflict(err)) {
         await this.refreshOnConflict(existing.tile_key, existing.range_key, err);
       }
       throw err;
@@ -1225,6 +1237,7 @@ export class VectorPlaceStore {
           updated_by: this.userHash || existing.updated_by,
           byte_size,
         };
+        elementRecords.set(element, nextRecord);
       }
       this.indexPut(element);
       this.emit({
@@ -1379,6 +1392,7 @@ export class VectorPlaceStore {
             updated_by: this.userHash,
             byte_size: Buffer.byteLength(JSON.stringify(p.record), 'utf8'),
           };
+          if (!readBackMap.has(k)) elementRecords.set(element, p.record);
           this.indexPut(element);
           applied.push(element);
         }
@@ -1562,30 +1576,18 @@ export class VectorPlaceStore {
 
       let valid: ReturnType<typeof validateNewElement>;
       let newTile: string;
+      let nextRecord: FieldValues;
       try {
         const prep = this.prepareElementUpdate(existing, item);
         valid = prep.valid;
         newTile = prep.newTile;
+        nextRecord = editedRecord(existing, valid, newTile, prep.primitivesChanged);
       } catch (err) {
         errors.push(this.toBatchError(i, tileKey, rangeKey, err));
         continue;
       }
 
       const isCrossTile = newTile !== existing.tile_key;
-      const nextRecord = buildElementRecord({
-        element_id: existing.element_id,
-        tile_key: newTile,
-        range_key: existing.range_key,
-        element_kind: valid.element_kind,
-        element_title: valid.element_title,
-        bounds_left: valid.bounds_left,
-        bounds_top: valid.bounds_top,
-        bounds_width: valid.bounds_width,
-        bounds_height: valid.bounds_height,
-        primitives_json: valid.primitives_json,
-        author_label: existing.author_label,
-        created_ms: existing.created_ms,
-      });
 
       const mutations: WriteItem[] = isCrossTile
         ? [
@@ -1661,7 +1663,7 @@ export class VectorPlaceStore {
       try {
         writeRes = await this.db.write({ ...(this.databaseSelector ? { database: this.databaseSelector } : {}), mutations: chunkMutations }, { idempotencyKey: randomUUID() });
       } catch (err) {
-        if (err instanceof AppApiError && err.code === 'conflict') {
+        if (isWriteConflict(err)) {
           if (err.error.index !== undefined) {
             const hit = itemOffsets.find((o) => err.error.index! >= o.start && err.error.index! < o.end);
             if (hit) {
@@ -1747,6 +1749,7 @@ export class VectorPlaceStore {
             byte_size: Buffer.byteLength(JSON.stringify(item.nextRecord), 'utf8'),
           };
 
+          if (!readBackMap.has(k)) elementRecords.set(newElement, item.nextRecord);
           if (item.isCrossTile) {
             this.indexDelete(item.existing.tile_key, item.existing.range_key);
             const from = {
@@ -2104,7 +2107,7 @@ export class VectorPlaceStore {
         { idempotencyKey },
       );
     } catch (err) {
-      if (err instanceof AppApiError && err.code === 'conflict') {
+      if (isWriteConflict(err)) {
         await this.refreshOnConflict(tileKey, rangeKey, err);
       }
       throw err;
@@ -2269,7 +2272,7 @@ export class VectorPlaceStore {
       try {
         writeRes = await this.db.write({ ...(this.databaseSelector ? { database: this.databaseSelector } : {}), mutations }, { idempotencyKey: randomUUID() });
       } catch (err) {
-        if (err instanceof AppApiError && err.code === 'conflict') {
+        if (isWriteConflict(err)) {
           if (err.error.index !== undefined && slice[err.error.index]) {
             const hit = slice[err.error.index]!;
             await this.refreshOnConflict(hit.tile_key, hit.range_key, err);
