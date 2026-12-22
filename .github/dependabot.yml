@@ -16,6 +16,9 @@ updates:
       interval: weekly
       day: monday
     groups:
+      lastdb-sdk:
+        patterns:
+          - "@lastdb/app-sdk"
       bun:
         patterns:
           - "*"
