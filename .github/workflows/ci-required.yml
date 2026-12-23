@@ -3,7 +3,7 @@ name: ci-required
 # Gate of record for EdgeVector/vectorplace.
 # `qualify` covers syntax and the launcher. `org-share` is the end-to-end proof
 # that a VectorPlace canvas shared through a LastDB Org syncs across publisher,
-# writer, and reader roles on a released LastDB (Tom, 2026-12-04).
+# writer, and reader roles on a released LastDB.
 #
 # LastDB product gates: nightly is required for merges; stable waits neutrally
 # when Homebrew is behind app_api_version (shared app-lastdb-gates, 2026-12-15).
