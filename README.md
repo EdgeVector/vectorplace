@@ -103,11 +103,3 @@ vectorplace import-mermaid arch.mmd --frame "System Architecture" --x 0 --y 0
 vectorplace place --stamp database --x 120 --y 120 --title "Local Node"
 vectorplace delete --tile t:0:0 --range <range>
 ```
-
-## Contributing
-
-Open issues and pull requests in this repository. LastDB's
-[contributing guide](https://github.com/EdgeVector/lastdb/blob/main/CONTRIBUTING.md)
-and [code of conduct](https://github.com/EdgeVector/lastdb/blob/main/CODE_OF_CONDUCT.md)
-apply here too. Ask questions in
-[LastDB Discussions](https://github.com/EdgeVector/lastdb/discussions).
