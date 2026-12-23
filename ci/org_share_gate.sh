@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Org sharing product gate on a released LastDB (Tom, 2026-12-15).
+# Org sharing product gate on a released LastDB.
 # Expects LASTDB_* from app-lastdb-gates and PEOPLE_SOURCE from gates_prepare.sh.
 set -euo pipefail
 

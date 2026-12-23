@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Org-share gate setup: dependencies and People from the App Registry (Tom, 2026-12-15).
+# Org-share gate setup: dependencies and People from the App Registry.
 # Expects LASTDB_BIN from app-lastdb-gates. Writes PEOPLE_SOURCE to GITHUB_ENV.
 set -euo pipefail
 
