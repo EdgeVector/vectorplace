@@ -17,7 +17,7 @@ import {
   STAMP_PRESETS,
   type CardStatus,
 } from './src/model.ts';
-import { startServer } from './src/server.ts';
+import { isLoopbackHost, startServer } from './src/server.ts';
 import { VectorPlaceInvitations } from './src/invitations.ts';
 import {
   VectorPlaceStore,
@@ -33,6 +33,7 @@ const BOOLEAN_FLAGS = new Set([
   'no-open',
   'resolve',
   'reopen',
+  'summary',
 ]);
 const VALID_CARD_STATUSES = new Set<CardStatus>(['healthy', 'warn', 'degraded', 'neutral']);
 
@@ -132,25 +133,10 @@ function handleCliError(err: unknown, asJson: boolean): never {
 }
 
 function usage(): void {
+  // src/help.txt is also what bin/vectorplace prints when Bun is missing.
   console.log(`VectorPlace ${manifest.version} — massively multiplayer vector canvas over LastDB
 
-Commands:
-  vectorplace [--port 3100] [--no-open]   (launches UI and opens browser)
-  vectorplace --version
-  vectorplace serve [--port 3100] [--host 127.0.0.1] [--db <id>] [--label "Name"] [--open] [--no-open]
-  vectorplace status [--db <id>] [--json]
-  vectorplace list [--db <id>] [--json]
-  vectorplace canvases [--json]
-  vectorplace place --stamp <id> [--x 0] [--y 0] [--title "..."] [--color "#38bdf8"] [--label "..."] [--db <id>] [--json]
-  vectorplace sticky --text "..." [--title "..."] [--x 0] [--y 0] [--color "#facc15"] [--label "..."] [--db <id>] [--json]
-  vectorplace card --title "..." [--subtitle "..."] [--metric "..."] [--url "https://..."] [--status healthy|warn|degraded|neutral] [--x 0] [--y 0] [--color "#38bdf8"] [--label "..."] [--db <id>] [--json]
-  vectorplace frame --title "..." [--x 0] [--y 0] [--w 760] [--h 440] [--color "#38bdf8"] [--label "..."] [--db <id>] [--json]
-  vectorplace pin --text "..." [--title "..."] [--target <element_id>] [--x 0] [--y 0] [--color "#8b5cf6"] [--label "..."] [--db <id>] [--json]
-  vectorplace update --tile <t:c:r> --range <range> [--x <n>] [--y <n>] [--w <n>] [--h <n>] [--title "..."] [--subtitle "..."] [--body "..."] [--metric "..."] [--url "https://..."] [--status healthy|warn|degraded|neutral] [--color "#..."] [--reply "..."] [--resolve | --reopen] [--label "..."] [--db <id>] [--json]
-  vectorplace import-mermaid [<file> | --stdin | --source "..."] [--x 0] [--y 0] [--frame "Title"] [--label "..."] [--db <id>] [--json]
-  vectorplace delete --tile <t:c:r> --range <range> [--db <id>] [--json]
-  vectorplace roundtrip <text>
-
+${readFileSync(new URL('./src/help.txt', import.meta.url), 'utf8')}
 Available stamps: ${STAMP_PRESETS.map((s) => s.id).join(', ')}
 `);
 }
@@ -256,6 +242,10 @@ if (command === 'serve') {
   const port = numFlag(flags, 'port', 3100);
   const host = strFlag(flags, 'host') ?? '127.0.0.1';
   const shouldOpen = Boolean(flags.open) && !Boolean(flags['no-open']);
+  if (!isLoopbackHost(host)) {
+    console.error(`Refusing --host ${host}: VectorPlace only listens on localhost, 127.0.0.1 or ::1.`);
+    process.exit(2);
+  }
   const store = new VectorPlaceStore({
     database: strFlag(flags, 'db'),
     nodeLabel: strFlag(flags, 'label'),
@@ -309,7 +299,9 @@ if (command === 'serve') {
   const store = new VectorPlaceStore({ database: strFlag(flags, 'db') });
   await store.init();
   const elements = store.getAllElements();
-  if (flags.json) {
+  if (flags.summary) {
+    console.log(JSON.stringify(elements.map(({ primitives: _omitted, ...summary }) => summary), null, 2));
+  } else if (flags.json) {
     console.log(JSON.stringify(elements, null, 2));
   } else {
     for (const el of elements) {
@@ -319,6 +311,27 @@ if (command === 'serve') {
       );
     }
     console.log(`Total: ${elements.length} elements`);
+  }
+} else if (command === 'share') {
+  const store = new VectorPlaceStore({ database: strFlag(flags, 'db') });
+  await store.init();
+  // The invite link is a secret, so this view neither asks for it nor prints it.
+  const { share_link, link, share_error, share_error_code, grants, ...access } =
+    await store.getShareInfo({ includeLink: false });
+  console.log(JSON.stringify(access, null, 2));
+  if (access.grants_error) process.exit(1);
+} else if (command === 'invitations') {
+  const store = new VectorPlaceStore();
+  try {
+    const { operations, workerError } = await new VectorPlaceInvitations(store).list({ remember: false });
+    // Name the fields so an invitation token can never reach the output.
+    console.log(JSON.stringify({
+      operations: operations.map(({ operationId, direction, canvasName, databaseId, role, status, retryable, error }) =>
+        ({ operationId, direction, canvasName, databaseId, role, status, retryable, error })),
+      ...(workerError ? { workerError } : {}),
+    }, null, 2));
+  } catch (err) {
+    handleCliError(err, true);
   }
 } else if (command === 'place') {
   const stampId = strFlag(flags, 'stamp') ?? 'database';

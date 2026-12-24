@@ -332,6 +332,19 @@ function normalizeElementPayload(raw: unknown, store: VectorPlaceStore): NewElem
   return body as unknown as NewElementInput;
 }
 
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+export function isLoopbackHost(host: string): boolean {
+  return LOOPBACK_HOSTS.has(host);
+}
+
+/** Refuse requests that another web page could send. The Host check runs first, on every route. */
+function isSameOriginRequest(req: Request, url: URL): boolean {
+  const origin = req.headers.get('origin');
+  return (!origin || origin === url.origin) &&
+    req.headers.get('sec-fetch-site') !== 'cross-site';
+}
+
 export interface ServerOptions {
   host?: string;
   port?: number;
@@ -341,11 +354,13 @@ export interface ServerOptions {
 export function startServer(store: VectorPlaceStore, options: ServerOptions = {}) {
   const host = options.host ?? '127.0.0.1';
   const port = options.port ?? 3100;
+  // The API has no authentication, so it is only served to this computer.
+  if (!isLoopbackHost(host)) throw new Error('VectorPlace only listens on localhost, 127.0.0.1 or ::1.');
 
   store.startPolling();
 
   const server = Bun.serve({
-    hostname: host,
+    hostname: host === '[::1]' ? '::1' : host,
     port,
     idleTimeout: 120,
     async fetch(req) {
@@ -353,13 +368,20 @@ export function startServer(store: VectorPlaceStore, options: ServerOptions = {}
       const path = url.pathname;
 
       try {
-        if (path.startsWith('/api/invitations')) {
-          const origin = req.headers.get('origin');
-          const allowedHosts = new Set(['localhost', '127.0.0.1', '[::1]', host]);
-          if (!allowedHosts.has(url.hostname) || (origin && origin !== url.origin) ||
-              req.headers.get('sec-fetch-site') === 'cross-site') {
-            return json({ error: { code: 'forbidden', message: 'Open invitations from this VectorPlace window.' } }, 403);
-          }
+        const invitationPath = path.startsWith('/api/invitations');
+        const forbidden = () => {
+          const message = invitationPath
+            ? 'Open invitations from this VectorPlace window.'
+            : 'Open VectorPlace from its own window.';
+          return json({ error: { code: 'forbidden', message } }, 403);
+        };
+        // A name rebound to loopback must not read anything, so every route checks Host.
+        if (!isLoopbackHost(url.hostname)) return forbidden();
+        // Every route that changes data, the live event stream, and all of invitations.
+        if ((req.method !== 'GET' || path === '/api/events' || invitationPath) && !isSameOriginRequest(req, url)) {
+          return forbidden();
+        }
+        if (invitationPath) {
           const invitations = options.invitations;
           if (!invitations) return json({ error: { code: 'unavailable', message: 'People invitations are unavailable.' } }, 503);
           if (req.method === 'GET' && path === '/api/invitations') return json(await invitations.list());

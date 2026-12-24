@@ -1,0 +1,19 @@
+Commands:
+  vectorplace [--port 3100] [--no-open]   (launches UI and opens browser)
+  vectorplace --version
+  vectorplace serve [--port 3100] [--host 127.0.0.1] [--db <id>] [--label "Name"] [--open] [--no-open]   (loopback hosts only)
+  vectorplace status [--db <id>] [--json]
+  vectorplace list [--db <id>] [--json] [--summary]   (--summary: JSON without drawing primitives)
+  vectorplace canvases [--json]
+  vectorplace share [--db <id>]   (read-only JSON: your access and the canvas grants; no invite link)
+  vectorplace invitations   (read-only JSON: the invitations saved by this app)
+  vectorplace place --stamp <id> [--x 0] [--y 0] [--title "..."] [--color "#38bdf8"] [--label "..."] [--db <id>] [--json]
+  vectorplace sticky --text "..." [--title "..."] [--x 0] [--y 0] [--color "#facc15"] [--label "..."] [--db <id>] [--json]
+  vectorplace card --title "..." [--subtitle "..."] [--metric "..."] [--url "https://..."] [--status healthy|warn|degraded|neutral] [--x 0] [--y 0] [--color "#38bdf8"] [--label "..."] [--db <id>] [--json]
+  vectorplace frame --title "..." [--x 0] [--y 0] [--w 760] [--h 440] [--color "#38bdf8"] [--label "..."] [--db <id>] [--json]
+  vectorplace pin --text "..." [--title "..."] [--target <element_id>] [--x 0] [--y 0] [--color "#8b5cf6"] [--label "..."] [--db <id>] [--json]
+  vectorplace update (--id <element_id|node_id> | --tile <t:c:r> --range <range>) [--x <n>] [--y <n>] [--w <n>] [--h <n>] [--title "..."] [--subtitle "..."] [--body "..."] [--metric "..."] [--url "https://..."] [--status healthy|warn|degraded|neutral] [--color "#..."] [--reply "..."] [--resolve | --reopen] [--label "..."] [--db <id>] [--json]
+  vectorplace wait-sync --range <range> [--timeout-ms 20000] [--db <id>]   (waits until that element arrives)
+  vectorplace import-mermaid [<file> | --stdin | --source "..."] [--x 0] [--y 0] [--frame "Title"] [--label "..."] [--db <id>] [--json]
+  vectorplace delete --tile <t:c:r> --range <range> [--db <id>] [--json]
+  vectorplace roundtrip <text>

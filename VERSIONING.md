@@ -8,7 +8,7 @@ A `stable` registry channel is a distribution lane. It does not change the app's
 
 - **CLI launcher (`vectorplace`)**:
   - Clean-room shell launcher (`bin/vectorplace`) supporting `--version` / `-V`, `--help` / `-h`, and Bun runtime discovery across `PATH`, `~/.bun/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`.
-  - Commands: default UI launch, `serve`, `status`, `list`, `canvases`, `place`, `sticky`, `card`, `frame`, `pin`, `update`, `import-mermaid`, `delete`, and `roundtrip`.
+  - Commands: default UI launch, `serve`, `status`, `list`, `canvases`, `share`, `invitations`, `wait-sync`, `place`, `sticky`, `card`, `frame`, `pin`, `update`, `import-mermaid`, `delete`, and `roundtrip`.
 - **Schema and existing canvas preservation**:
   - `vectorplace/Element` `HashRange` schema identity, tile hash key (`t:<col>:<row>`), chronological range key (`<13-digit-created_ms>#<element_id>`), and existing element fields remain compatible across `0.2.x` upgrades.
 - **LastDB node access**:
@@ -38,3 +38,11 @@ Invitations use the client and command shipped together in the installed
 People release. The Registry resolves the same `^5.0.0` range for app API 6.
 The product gate uses the next Registry with nightly LastDB and the stable
 Registry with stable LastDB. Canvas data and command interfaces are unchanged.
+
+## 0.7.3
+
+The local server listens on loopback hosts only, so `serve --host` refuses any
+other address. Every request must name a loopback host. Requests that change data, and the live event stream, must come
+from the VectorPlace window or a local client without a web origin. The CLI
+adds `list --summary`, `share` and `invitations`, and documents `update --id`
+and `wait-sync`. The canvas schema, keys, fields and UI payloads are unchanged.
