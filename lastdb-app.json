@@ -33,7 +33,14 @@
   "metadata": {
     "display_name": "VectorPlace",
     "description": "Massively multiplayer vector architecture canvas, sticky-note review board, and stamp mural over LastDB — zero centralized database.",
-    "homepage_url": "https://github.com/EdgeVector/vectorplace"
+    "homepage_url": "https://github.com/EdgeVector/vectorplace",
+    "category": "graphics-and-design",
+    "tags": [
+      "canvas",
+      "drawing",
+      "multiplayer",
+      "whiteboard"
+    ]
   },
   "dependencies": {
     "people": "^5.0.0"
