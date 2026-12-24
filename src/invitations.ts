@@ -192,12 +192,12 @@ export class VectorPlaceInvitations {
     };
   }
 
-  async status(id: string): Promise<InvitationView> {
+  async status(id: string, { remember = true } = {}): Promise<InvitationView> {
     const intent = this.read(id);
     if (this.running.has(id)) return this.pending(intent);
     try {
       const receipt = await this.client.getInviteStatus(id);
-      if (intent.direction === 'join') this.store.rememberCanvasName(receipt.databaseId, intent.name || 'Shared canvas');
+      if (remember && intent.direction === 'join') this.store.rememberCanvasName(receipt.databaseId, intent.name || 'Shared canvas');
       return { ...receipt, direction: intent.direction, canvasName: intent.name };
     } catch {
       return {
@@ -213,8 +213,8 @@ export class VectorPlaceInvitations {
     return { ...receipt, direction: intent.direction, canvasName: intent.name };
   }
 
-  async list(): Promise<{ operations: InvitationView[]; workerError?: string }> {
-    const operations = await Promise.all(this.intents().slice(0, 12).map((intent) => this.status(intent.requestId)));
+  async list(options: { remember?: boolean } = {}): Promise<{ operations: InvitationView[]; workerError?: string }> {
+    const operations = await Promise.all(this.intents().slice(0, 12).map((intent) => this.status(intent.requestId, options)));
     const workerError = this.worker?.error?.message ?? this.workerError;
     return { operations, ...(workerError ? { workerError } : {}) };
   }

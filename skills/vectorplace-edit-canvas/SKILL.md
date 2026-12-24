@@ -7,7 +7,7 @@ description: "Add or edit VectorPlace notes, stamps, service cards, frames, or e
 
 ## Find the target before editing
 
-Use `vectorplace canvases --json` to select the board's exact database ID. Run `vectorplace status --db "$canvas_id" --json` to check the role, then `vectorplace list --db "$canvas_id" --json` to locate the target or an open area. Use the bounds from the board for coordinates.
+Use `vectorplace canvases --json` to select the board's exact database ID. Run `vectorplace status --db "$canvas_id" --json` to check the role, then `vectorplace list --db "$canvas_id" --summary` to locate the target or an open area. Use `--json` in place of `--summary` only when you need drawing contents. Use the bounds from the board for coordinates.
 
 | Intent | Launcher command |
 | --- | --- |

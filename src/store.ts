@@ -1967,7 +1967,7 @@ export class VectorPlaceStore {
     };
   }
 
-  async getShareInfo(): Promise<CanvasShareInfo> {
+  async getShareInfo({ includeLink = true } = {}): Promise<CanvasShareInfo> {
     let link: string | null = null;
     let share_error: string | null = null;
     let share_error_code: string | null = null;
@@ -1979,11 +1979,13 @@ export class VectorPlaceStore {
     let grants_error_code: string | null = null;
 
     try {
-      const shareReply = await this.db.databasesShareLinkAction({
-        action: 'share_link',
-        ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
-      });
-      link = shareReply.link ?? null;
+      if (includeLink) {
+        const shareReply = await this.db.databasesShareLinkAction({
+          action: 'share_link',
+          ...(this.databaseSelector ? { database: this.databaseSelector } : {}),
+        });
+        link = shareReply.link ?? null;
+      }
     } catch (err) {
       if (err instanceof AppApiError) {
         share_error_code = err.code;

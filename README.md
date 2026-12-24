@@ -29,7 +29,7 @@ lastdb app upgrade vectorplace
 vectorplace
 ```
 
-Running `vectorplace` with no arguments starts a local server (auto-picking an open port starting at `3100`) and opens your browser. Pass `--no-open` or `--port <n>` as needed.
+Running `vectorplace` with no arguments starts a local server (auto-picking an open port starting at `3100`) and opens your browser. Pass `--no-open` or `--port <n>` as needed. The server has no sign-in: it listens on loopback only, and it refuses changes and the live event stream from other web origins.
 
 ## Invite someone
 
@@ -92,6 +92,10 @@ vectorplace                                                    # start UI & open
 vectorplace serve [--port 3100] [--db <id>] [--label "Name"]   # headless/explicit server
 vectorplace status [--db <id>] [--json]                        # inspect local node & role
 vectorplace list [--db <id>] [--json]                          # list canvas elements
+vectorplace list [--db <id>] --summary                         # JSON without drawing contents
+vectorplace share [--db <id>]                                  # read your access and grants (no invite link)
+vectorplace invitations                                        # read saved invitation progress
+vectorplace wait-sync --range <range> [--db <id>]              # wait for an element to arrive
 vectorplace canvases [--json]                                  # list local & shared DBs
 vectorplace card --title "Auth API" --subtitle "Rust · :8080" --metric "p99 42ms" --status healthy --x 200 --y 100
 vectorplace sticky --title "RFC Note" --text "Check grant renewal" --color "#facc15" --x 460 --y 120
