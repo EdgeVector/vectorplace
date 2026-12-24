@@ -5,11 +5,11 @@
     "": {
       "name": "vectorplace",
       "dependencies": {
-        "@lastdb/app-sdk": "7.9.0",
+        "@lastdb/app-sdk": "7.19.0",
       },
     },
   },
   "packages": {
-    "@lastdb/app-sdk": ["@lastdb/app-sdk@7.9.0", "", {}, "sha512-RGAyKtFhXVQ5xIAiEQArHmx5eCppRC1+URdb4ZYrp9mWJp9CrLauUMPbXeNK703y8Ty5fBmisd+viXIqO+mX2g=="],
+    "@lastdb/app-sdk": ["@lastdb/app-sdk@7.19.0", "", {}, "sha512-jSTFj5EOukNXJjZAt4mykY0u2h22r1dADPNovfv9/06vr1jOmeB7imuPsrG6PHHiLtRTTJrKysdzOT+TVvfLjg=="],
   }
 }
