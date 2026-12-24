@@ -29,7 +29,7 @@ lastdb app upgrade vectorplace
 vectorplace
 ```
 
-Running `vectorplace` with no arguments starts a local server (auto-picking an open port starting at `3100`) and opens your browser. Pass `--no-open` or `--port <n>` as needed. The server has no sign-in: it listens on loopback only, and it refuses changes and the live event stream from other web origins.
+Running `vectorplace` with no arguments starts a local server (auto-picking an open port starting at `3100`) and opens your browser. Pass `--no-open` or `--port <n>` as needed. The server has no sign-in: it listens on loopback only, it answers only requests addressed to a loopback name, and it refuses changes and the live event stream from other web origins.
 
 ## Invite someone
 

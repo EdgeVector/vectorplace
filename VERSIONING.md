@@ -42,7 +42,7 @@ Registry with stable LastDB. Canvas data and command interfaces are unchanged.
 ## 0.7.3
 
 The local server listens on loopback hosts only, so `serve --host` refuses any
-other address. Requests that change data, and the live event stream, must come
+other address. Every request must name a loopback host. Requests that change data, and the live event stream, must come
 from the VectorPlace window or a local client without a web origin. The CLI
 adds `list --summary`, `share` and `invitations`, and documents `update --id`
 and `wait-sync`. The canvas schema, keys, fields and UI payloads are unchanged.

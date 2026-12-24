@@ -338,10 +338,10 @@ export function isLoopbackHost(host: string): boolean {
   return LOOPBACK_HOSTS.has(host);
 }
 
-/** Refuse requests that another web page, or a name rebound to loopback, could send. */
+/** Refuse requests that another web page could send. The Host check runs first, on every route. */
 function isSameOriginRequest(req: Request, url: URL): boolean {
   const origin = req.headers.get('origin');
-  return isLoopbackHost(url.hostname) && (!origin || origin === url.origin) &&
+  return (!origin || origin === url.origin) &&
     req.headers.get('sec-fetch-site') !== 'cross-site';
 }
 
@@ -369,12 +369,17 @@ export function startServer(store: VectorPlaceStore, options: ServerOptions = {}
 
       try {
         const invitationPath = path.startsWith('/api/invitations');
-        // Every route that changes data, the live event stream, and all of invitations.
-        if ((req.method !== 'GET' || path === '/api/events' || invitationPath) && !isSameOriginRequest(req, url)) {
+        const forbidden = () => {
           const message = invitationPath
             ? 'Open invitations from this VectorPlace window.'
             : 'Open VectorPlace from its own window.';
           return json({ error: { code: 'forbidden', message } }, 403);
+        };
+        // A name rebound to loopback must not read anything, so every route checks Host.
+        if (!isLoopbackHost(url.hostname)) return forbidden();
+        // Every route that changes data, the live event stream, and all of invitations.
+        if ((req.method !== 'GET' || path === '/api/events' || invitationPath) && !isSameOriginRequest(req, url)) {
+          return forbidden();
         }
         if (invitationPath) {
           const invitations = options.invitations;
