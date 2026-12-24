@@ -17,7 +17,7 @@ import {
   STAMP_PRESETS,
   type CardStatus,
 } from './src/model.ts';
-import { startServer } from './src/server.ts';
+import { isLoopbackHost, startServer } from './src/server.ts';
 import { VectorPlaceInvitations } from './src/invitations.ts';
 import {
   VectorPlaceStore,
@@ -256,6 +256,10 @@ if (command === 'serve') {
   const port = numFlag(flags, 'port', 3100);
   const host = strFlag(flags, 'host') ?? '127.0.0.1';
   const shouldOpen = Boolean(flags.open) && !Boolean(flags['no-open']);
+  if (!isLoopbackHost(host)) {
+    console.error(`Refusing --host ${host}: VectorPlace only listens on localhost, 127.0.0.1 or ::1.`);
+    process.exit(2);
+  }
   const store = new VectorPlaceStore({
     database: strFlag(flags, 'db'),
     nodeLabel: strFlag(flags, 'label'),
