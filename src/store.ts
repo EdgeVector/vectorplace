@@ -248,6 +248,9 @@ function defaultMay(): DatabasesMay {
   };
 }
 
+const DATABASE_META_INTERVAL_MS = 3000;
+const PROPOSAL_CHECK_CONCURRENCY = 8;
+
 function isCanvasSchema(schema: { name?: unknown; schema_name?: unknown; owner_app_id?: unknown }): boolean {
   const name = String(schema.name ?? schema.schema_name ?? '');
   if (schema.owner_app_id !== undefined && schema.owner_app_id !== null) {
@@ -288,6 +291,7 @@ export class VectorPlaceStore {
   private changesCursor = 0;
   private lastSyncAtMs = 0;
   private lastSyncDurationMs = 0;
+  private databaseMetaAtMs = 0;
 
   private elements = new Map<string, CanvasElement>();
   private tileToKeys = new Map<string, Set<string>>();
@@ -460,6 +464,7 @@ export class VectorPlaceStore {
   }
 
   async refreshDatabaseMeta(): Promise<boolean> {
+    this.databaseMetaAtMs = Date.now();
     const previousRole = this.role;
     const previousMay = JSON.stringify(this.may);
     try {
@@ -2353,7 +2358,12 @@ export class VectorPlaceStore {
     const epoch = this.switchEpoch;
     const startMs = Date.now();
     try {
-      const permissionsChanged = await this.refreshDatabaseMeta();
+      // The database list changes rarely. Ask for it every few seconds, or on
+      // every tick while the canvas is not ready, not on every change-feed tick.
+      const permissionsChanged =
+        this.connectionState !== 'ready' || Date.now() - this.databaseMetaAtMs >= DATABASE_META_INTERVAL_MS
+          ? await this.refreshDatabaseMeta()
+          : false;
       if (epoch !== this.switchEpoch) return { upserted: [], deleted: [], reset: false };
 
       if (this.connectionState === 'waiting_schema') {
@@ -2467,8 +2477,7 @@ export class VectorPlaceStore {
   private async pollPendingProposals(epoch = this.switchEpoch): Promise<void> {
     if (this.pendingProposals.size === 0) return;
 
-    for (const [mutationId, prop] of this.pendingProposals) {
-      if (epoch !== this.switchEpoch) return;
+    const checkProposal = async ([mutationId, prop]: [string, PendingProposal]) => {
       try {
         const res = await this.db.databasesWriteStatusAction({
           action: 'write_status',
@@ -2490,6 +2499,12 @@ export class VectorPlaceStore {
       } catch {
         // Retry next tick.
       }
+    };
+
+    const waiting = [...this.pendingProposals];
+    for (let start = 0; start < waiting.length; start += PROPOSAL_CHECK_CONCURRENCY) {
+      if (epoch !== this.switchEpoch) return;
+      await Promise.all(waiting.slice(start, start + PROPOSAL_CHECK_CONCURRENCY).map(checkProposal));
     }
   }
 
