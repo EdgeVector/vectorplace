@@ -592,7 +592,7 @@ export function startServer(store: VectorPlaceStore, options: ServerOptions = {}
         }
 
         if (req.method === 'POST' && path === '/api/sync') {
-          const delta = await store.pollOnce(true);
+          const delta = await store.syncNow();
           return json({ ok: true, ...delta, info: store.getInfo() });
         }
 

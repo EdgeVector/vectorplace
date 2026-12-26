@@ -744,6 +744,7 @@ if (command === 'serve') {
   const store = new VectorPlaceStore({ database: strFlag(flags, 'db') });
   await store.init();
   const start = Date.now();
+  await store.syncNow();
   while (Date.now() - start < timeoutMs) {
     if (targetRange) {
       const found = store.getAllElements().find((e) => e.range_key === targetRange);
@@ -752,7 +753,7 @@ if (command === 'serve') {
         process.exit(0);
       }
     }
-    await store.pollOnce(true);
+    await store.pollOnce();
     await Bun.sleep(250);
   }
   console.log(JSON.stringify({ synced: false, elapsed_ms: Date.now() - start }, null, 2));

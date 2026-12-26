@@ -301,7 +301,6 @@ export class VectorPlaceStore {
 
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private polling = false;
-  private activeClients = 0;
   private switchEpoch = 0;
   private lastCreatedMs = 0;
 
@@ -575,7 +574,7 @@ export class VectorPlaceStore {
   async rebuildIndex(): Promise<CanvasElement[]> {
     const startMs = Date.now();
     try {
-      const headReply = await this.fetchChanges({ after: 0, limit: 0, refresh: true });
+      const headReply = await this.fetchChanges({ after: 0, limit: 0 });
 
       const keys: Array<{ hash: string; range: string }> = [];
       let cursor: string | undefined;
@@ -2348,7 +2347,15 @@ export class VectorPlaceStore {
     return { status, deleted, pending, errors };
   }
 
-  async pollOnce(foreground = true): Promise<{
+  // Only an explicit Sync action requests a relay check. Submit it even if a
+  // local feed read is in flight. The resulting changes arrive via the same
+  // local cursor and SSE stream as every other update.
+  async syncNow() {
+    await this.fetchChanges({ after: this.changesCursor, limit: 0, refresh: true });
+    return this.pollOnce();
+  }
+
+  async pollOnce(): Promise<{
     upserted: CanvasElement[];
     deleted: Array<{ tile_key: string; range_key: string }>;
     reset: boolean;
@@ -2386,7 +2393,6 @@ export class VectorPlaceStore {
       const reply = await this.fetchChanges({
         after: this.changesCursor,
         limit: 500,
-        refresh: foreground,
       });
       if (epoch !== this.switchEpoch) {
         return { upserted: [], deleted: [], reset: false };
@@ -2513,7 +2519,8 @@ export class VectorPlaceStore {
   startPolling(): void {
     if (this.pollTimer) return;
     this.pollTimer = setInterval(() => {
-      void this.pollOnce(this.activeClients > 0 || this.pendingProposals.size > 0);
+      // A connected browser or pending proposal is not a request for cloud sync.
+      void this.pollOnce();
     }, this.pollIntervalMs);
   }
 
@@ -2526,11 +2533,9 @@ export class VectorPlaceStore {
 
   subscribe(fn: (ev: CanvasEvent) => void): () => void {
     this.listeners.add(fn);
-    this.activeClients += 1;
-    void this.pollOnce(true);
+    void this.pollOnce();
     return () => {
       this.listeners.delete(fn);
-      this.activeClients = Math.max(0, this.activeClients - 1);
     };
   }
 
